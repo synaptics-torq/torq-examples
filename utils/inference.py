@@ -8,16 +8,14 @@ import signal
 import sys
 from abc import abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from time import perf_counter_ns
 
 import numpy as np
 import numpy.typing as npt
 
 from torq.runtime import VMFBInferenceRunner
-from iree.runtime import DeviceArray, HalCommandBuffer
+from iree.runtime import DeviceArray
 
-from utils.inference_cache import CacheBase, FullStateCache, ReadOnlyKVCache, cache_rows_axes
-from utils.runtime import Model, RuntimeConfig, add_common_inference_args
+from utils.runtime import add_common_inference_args
 from utils.terminal import InferenceStopInput
 
 StopCheck = Callable[[], bool]
@@ -67,193 +65,6 @@ class BaseManagedCacheRunner(VMFBInferenceRunner):
     def restore_kv_state(self, state) -> None:
         """Restore KV caches from a previously saved snapshot."""
         ...
-
-
-class ManagedSelfAttnCacheRunner(BaseManagedCacheRunner):
-    """VMFBInferenceRunner with managed self-attention KV cache.
-
-    For decoder-only architectures (e.g. Gemma, LLaMA).
-
-    One object owns each cache's tensor and update behavior::
-
-        CacheBase
-        +-- FullStateCache         full-state replacement (also conv states)
-        +-- ReadOnlyKVCache       new-row writes, ring=True for modulo slots
-
-    Cache inputs are trailing inputs; updates start at ``cache_start_idx`` in
-    outputs and follow the same cache order::
-
-        inputs:  [tokens, position, ..., cache_0, cache_1, ...]
-        outputs: [logits,           ..., update_0, update_1, ...]
-
-    With H KV heads, D head size, global capacity 1024 and chunk size T::
-
-        Cache layout          Input                  Output
-        Legacy full-cache     [1, 2*H, 1024, D]  ->   [1, 2*H, 1024, D]
-        Read-only global      [1, 1024, 2*H, D]  ->   [1, T, 2*H, D]
-        Read-only ring        [1, 511, 2*H, D]   ->   [1, T, 2*H, D]
-
-    The caller supplies absolute start position p via input ``position_idx``;
-    this runner reads it, rather than maintaining its own token counter. For
-    each new row j=0..T-1, writes are equivalent to (other axes omitted)::
-
-        Legacy:  cache = update
-        Global:  cache[p + j] = update[j]
-        Ring:    cache[(p + j) % capacity] = update[j]
-
-    Decode uses T=1; batched prefill uses T>1. Ring capacity W-1 comes from the
-    input shape, not config. Exported attention masks must use the same modulo
-    slot order. A chunk may fill a ring but must fit every KV cache. Other
-    full-size states, such as conv states, replace their inputs. See
-    ``utils.inference_cache`` for the shape-based classification.
-
-    Args:
-        model_path: Path to the ``.vmfb`` file.
-        cache_start_idx: Index of the first cache output in the model's
-            output list. Defaults to 1 ([logits, self_v0, ...]).
-        position_idx: Index of the step's start position in the inputs.
-    """
-
-    def __init__(
-        self,
-        model_path: str | os.PathLike,
-        cache_start_idx: int = 1,
-        device_io: bool = False,
-        position_idx: int = 1,
-        **kwargs,
-    ) -> None:
-        self._device_io = device_io
-        self._position_idx = position_idx
-        super().__init__(model_path, cache_start_idx=cache_start_idx, **kwargs)
-
-        self._n_kv = len(self.outputs_info) - self._cache_start_idx
-
-        in_info = self.inputs_info
-        cache_info = in_info[len(in_info) - self._n_kv:]
-        rows_axes, self._kv_seq_len = cache_rows_axes(
-            [out.shape for out in self.outputs_info[self._cache_start_idx:]],
-            [cache.shape for cache in cache_info],
-        )
-        self._caches: list[CacheBase] = []
-        for info, axis in zip(cache_info, rows_axes):
-            initial = np.zeros(info.shape, dtype=np.dtype(info.dtype))
-            if axis is None:
-                cache = FullStateCache(initial, self.allocate_device_array)
-            else:
-                cache = ReadOnlyKVCache(
-                    initial, self.allocate_device_array, axis,
-                    ring=initial.shape[axis] < self._kv_seq_len,
-                )
-            self._caches.append(cache)
-        if self._kv_seq_len is not None:
-            self._copy_semaphore = self.device.create_semaphore(0)
-            self._copies = 0
-
-    @property
-    def kv_seq_len(self) -> int | None:
-        """Global context capacity for read-only KV caches, or None for full-cache outputs."""
-        return self._kv_seq_len
-
-    def _update_caches(self, outputs: list[DeviceArray], position: int) -> None:
-        """Validate all outputs, apply each cache policy, then submit one copy batch."""
-        if len(outputs) != len(self._caches):
-            raise ValueError("Cache output count does not match managed caches")
-        for cache, out in zip(self._caches, outputs):
-            cache.validate_output(out.shape, position)
-        cb = HalCommandBuffer(self.device) if self._kv_seq_len is not None else None
-        for cache, out in zip(self._caches, outputs):
-            cache.update(out, position, cb)
-        if cb is not None:
-            cb.end()
-            self._copies += 1
-            self.device.queue_execute(
-                cb, [(self._copy_semaphore, self._copies - 1)], [(self._copy_semaphore, self._copies)]
-            )
-            self._copy_semaphore.wait(self._copies)
-
-    @property
-    def n_cache_inputs(self) -> int:
-        """Number of trailing inputs that are managed caches."""
-        return self._n_kv
-
-    def _infer(self, inputs: Iterable[npt.NDArray] | Mapping[str, npt.NDArray]) -> list:
-        if isinstance(inputs, Mapping):
-            user_inputs = list(inputs.values())
-        else:
-            user_inputs = list(inputs)
-
-        if self._device_io:
-            user_inputs = [
-                self.allocate_device_array(x) if isinstance(x, np.ndarray) else x
-                for x in user_inputs
-            ]
-
-        position = 0
-        if self._kv_seq_len is not None:
-            position = int(np.asarray(user_inputs[self._position_idx]).reshape(-1)[0])
-        full_inputs = user_inputs + [cache.tensor for cache in self._caches]
-
-        results = super()._infer(full_inputs)
-
-        self._update_caches(results[self._cache_start_idx:], position)
-
-        return results[:self._cache_start_idx]
-
-    def reset_kv(self) -> None:
-        """Reset shared cache objects so every runner sees the new tensors."""
-        for cache in self._caches:
-            cache.reset()
-
-    def save_kv_state(self) -> list[np.ndarray]:
-        """Snapshot the current KV-cache state to host NumPy arrays."""
-        return [cache.snapshot() for cache in self._caches]
-
-    def restore_kv_state(self, state: list[np.ndarray]) -> None:
-        """Validate and allocate a snapshot before replacing any shared tensors."""
-        if len(state) != len(self._caches):
-            raise ValueError("Snapshot cache count does not match managed caches")
-        for cache, arr in zip(self._caches, state):
-            if arr.shape != cache.initial.shape or arr.dtype != cache.initial.dtype:
-                raise ValueError("Snapshot cache shape or dtype does not match managed cache")
-        tensors = [self.allocate_device_array(arr) for arr in state]
-        for cache, tensor in zip(self._caches, tensors):
-            cache.tensor = tensor
-
-    def share_kv_cache(self, owner: "ManagedSelfAttnCacheRunner") -> None:
-        """Read/write the same cache tensors as *owner*.
-
-        Decode and prefill have matching per-layer cache shapes and dtypes::
-
-            prefill._caches ----+
-                                +--> [cache objects] --> live device tensors
-            owner._caches ------+
-
-            prefill at p, T rows -> writes positions p .. p+T-1
-            decode at p+T        -> continues from the same buffers
-
-        The cache objects are shared, so replacing a tensor or resetting is visible to
-        both runners. No host round-trip is needed between prefill and decode.
-        Reject new-row outputs larger than a cache before sharing, using the
-        decode model's cache policy.
-        """
-        if len(self._caches) != len(owner._caches):
-            raise ValueError(
-                f"Cannot share KV cache: model has {len(self._caches)} cache tensors, "
-                f"owner has {len(owner._caches)}."
-            )
-        for i, (mine, theirs) in enumerate(zip(self._caches, owner._caches)):
-            if mine.initial.shape != theirs.initial.shape or mine.initial.dtype != theirs.initial.dtype:
-                raise ValueError("Cannot share KV cache: tensor shape or dtype mismatch")
-            if type(mine) is not type(theirs) or (
-                isinstance(mine, ReadOnlyKVCache)
-                and (mine.rows_axis != theirs.rows_axis or mine.ring != theirs.ring)
-            ):
-                raise ValueError("Cannot share KV cache: update policy mismatch")
-            try:
-                theirs.validate_output(self.outputs_info[self._cache_start_idx + i].shape)
-            except ValueError as exc:
-                raise ValueError(f"Cannot share KV cache: output {i}: {exc}") from exc
-        self._caches = owner._caches
 
 
 class ManagedEncDecCacheRunner(BaseManagedCacheRunner):
@@ -457,141 +268,6 @@ class ManagedEncDecCacheRunner(BaseManagedCacheRunner):
         self._cross_cache = [self.allocate_device_array(a) for a in cross_state]
 
 
-def _canonical_dtype(dtype):
-    try:
-        return np.dtype(dtype)
-    except (AttributeError, TypeError, ValueError):
-        return str(dtype)
-
-
-def _tensor_info_summary(info) -> str:
-    return f"shape={getattr(info, 'shape', None)}, dtype={getattr(info, 'dtype', None)}"
-
-
-class SplitLMHeadRunner:
-    """
-    Adapter for split body + lm_head inference.
-
-    *lm_head* may be a path to a ``.vmfb`` (loaded with the session's
-    *runtime*, a :class:`~utils.runtime.RuntimeConfig`) or an already-loaded
-    head (a ``VMFBInferenceRunner`` or :class:`~utils.runtime.Model`) to
-    reuse (e.g. so a batched prefill body and the decode body share one
-    compiled LM head instead of each loading the head module twice).
-    """
-
-    def __init__(
-        self,
-        body: BaseManagedCacheRunner,
-        lm_head: str | os.PathLike | VMFBInferenceRunner | Model,
-        runtime: RuntimeConfig | None = None,
-    ) -> None:
-        self._body = body
-        self._infer_time_ms = 0.0
-        if isinstance(lm_head, VMFBInferenceRunner):
-            self._lm_head = lm_head
-            head_path = lm_head.model_path
-        elif isinstance(lm_head, Model):
-            self._lm_head = lm_head
-            head_path = lm_head.path
-        else:
-            self._lm_head = Model(lm_head, runtime, device_outputs=True)
-            head_path = str(lm_head)
-        self._validate_lm_head_io(head_path)
-
-    def _validate_lm_head_io(self, lm_head_path: str | os.PathLike) -> None:
-        body_outputs = self._body.outputs_info
-        lm_head_inputs = self._lm_head.inputs_info
-        if not body_outputs:
-            raise ValueError(
-                f"Body model '{self._body.model_path}' is missing output metadata "
-                "required to validate split LM head compatibility."
-            )
-        if not lm_head_inputs:
-            raise ValueError(
-                f"LM head model '{lm_head_path}' is missing input metadata "
-                "required to validate split LM head compatibility."
-            )
-
-        body_hidden = body_outputs[0]
-        lm_head_input = lm_head_inputs[0]
-        body_shape = tuple(body_hidden.shape)
-        lm_head_shape = tuple(lm_head_input.shape)
-        if body_shape != lm_head_shape:
-            raise ValueError(
-                "Split LM head input shape does not match body output shape: "
-                f"body output[0] {_tensor_info_summary(body_hidden)}, "
-                f"LM head input[0] {_tensor_info_summary(lm_head_input)}."
-            )
-
-        body_dtype = _canonical_dtype(body_hidden.dtype)
-        lm_head_dtype = _canonical_dtype(lm_head_input.dtype)
-        if body_dtype != lm_head_dtype:
-            raise ValueError(
-                "Split LM head input dtype does not match body output dtype: "
-                f"body output[0] {_tensor_info_summary(body_hidden)}, "
-                f"LM head input[0] {_tensor_info_summary(lm_head_input)}."
-            )
-
-    @property
-    def model_path(self) -> str | os.PathLike:
-        return self._body.model_path
-
-    @property
-    def infer_time_ms(self) -> float:
-        return self._infer_time_ms
-
-    @property
-    def inputs_info(self):
-        return self._body.inputs_info
-
-    @property
-    def outputs_info(self):
-        body_outputs = self._body.outputs_info
-        lm_head_outputs = self._lm_head.outputs_info
-        if not body_outputs or not lm_head_outputs:
-            return body_outputs
-        return [lm_head_outputs[0], *body_outputs[1:]]
-
-    @property
-    def device(self):
-        return self._body.device
-
-    @property
-    def n_cache_inputs(self) -> int:
-        return self._body.n_cache_inputs
-
-    @property
-    def kv_seq_len(self) -> int | None:
-        return self._body.kv_seq_len
-
-    def infer(
-        self,
-        inputs: Iterable[npt.NDArray] | Mapping[str, npt.NDArray],
-        *,
-        skip_lm_head: bool = False,
-    ) -> list:
-        start = perf_counter_ns()
-        results = self._body.infer(inputs)
-        if skip_lm_head:
-            self._infer_time_ms = (perf_counter_ns() - start) / 1e6
-            return results
-        lm_out = self._lm_head.infer([results[0]])
-        self._infer_time_ms = (perf_counter_ns() - start) / 1e6
-        return [lm_out[0], *results[1:]]
-
-    def allocate_device_array(self, array: npt.NDArray) -> DeviceArray:
-        return self._body.allocate_device_array(array)
-
-    def reset_kv(self) -> None:
-        self._body.reset_kv()
-
-    def save_kv_state(self):
-        return self._body.save_kv_state()
-
-    def restore_kv_state(self, state) -> None:
-        self._body.restore_kv_state(state)
-
-
 # ── Shared inference CLI ─────────────────────────────────────────────────────
 
 
@@ -674,7 +350,7 @@ def add_llm_inference_args(
     if with_max_gen_tokens:
         parser.add_argument(
             "--max-gen-tokens", type=int, default=None,
-            help="Maximum number of generated tokens per answer (default: the model's maximum sequence length)",
+            help="Maximum number of generated tokens per answer (default: no limit)",
         )
     if with_instruct:
         parser.add_argument(
