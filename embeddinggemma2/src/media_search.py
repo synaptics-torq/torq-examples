@@ -29,12 +29,10 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root, for `utils`
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from utils.version import warn_if_runtime_mismatch  # noqa: E402
-import preprocess as pp  # noqa: E402
-from model_dir import resolve_model_dir  # noqa: E402
-from runner import EmbeddingGemma2  # noqa: E402
+from embeddinggemma2.src import preprocess as pp
+from embeddinggemma2.src.model_dir import resolve_model_dir
+from embeddinggemma2.src.runner import EmbeddingGemma2
+from utils.version import warn_if_runtime_mismatch
 
 EVAL = Path(__file__).with_name("media_search_eval.json")
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
@@ -237,6 +235,7 @@ def cmd_search(args):
 
 
 def main():
+    warn_if_runtime_mismatch()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("index", "search"):
@@ -264,7 +263,6 @@ def main():
     se.add_argument("--kinds", help="Result kinds to show, from image,audio,video,moment (default: all for a "
                                     "text query, image,moment,video for an image, audio for a sound)")
     args = ap.parse_args()
-    warn_if_runtime_mismatch()
     if args.cmd == "search" and (args.mode == "startup") == bool(args.text or args.image or args.audio):
         se.error("use `search startup` for the interactive prompt, or one of --text/--image/--audio")
     args.model_dir = resolve_model_dir(ap, args.model_dir)

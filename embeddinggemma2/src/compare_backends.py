@@ -20,18 +20,15 @@ import argparse
 import json
 import os
 import resource
-import sys
 import time
 from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root, for `utils`
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from utils.version import warn_if_runtime_mismatch  # noqa: E402
-import preprocess as pp  # noqa: E402
-from model_dir import resolve_model_dir  # noqa: E402
-from runner import EmbeddingGemma2  # noqa: E402
+from embeddinggemma2.src import preprocess as pp
+from embeddinggemma2.src.model_dir import resolve_model_dir
+from embeddinggemma2.src.runner import EmbeddingGemma2
+from utils.version import warn_if_runtime_mismatch
 
 EVAL = Path(__file__).with_name("media_search_eval.json")
 
@@ -260,6 +257,7 @@ def cmd_report(args):
 
 
 def main():
+    warn_if_runtime_mismatch()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
@@ -279,7 +277,6 @@ def main():
     rp.add_argument("--eval", default=str(EVAL))
     rp.add_argument("-o", "--output", default="report.md")
     args = ap.parse_args()
-    warn_if_runtime_mismatch()
     if args.cmd == "run":
         args.model_dir = resolve_model_dir(ap, args.model_dir)
     cmd_run(args) if args.cmd == "run" else cmd_report(args)
