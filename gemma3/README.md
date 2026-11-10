@@ -28,7 +28,7 @@ The demo has three models:
 |---|---|---|
 | `instruct-int4-gptq` (default) | `Synaptics/gemma-3-270-GPTQ-int4-it-torq` | Instruct, INT4 weights (GPTQ, block size 32), separate LM head (`transformer.vmfb`, `lm_head.vmfb.trim`), no batched prefill model |
 | `instruct` | `Synaptics/gemma-3-270m-it-torq` | Instruct, with a batched prefill model |
-| `base` | `Synaptics/gemma-3-270m-torq` | Base, with a batched prefill model |
+| `default` | `Synaptics/gemma-3-270m-torq` | Base (pre-trained), with a batched prefill model |
 
 To set up another model, give its name to the demo's setup:
 
@@ -62,10 +62,10 @@ Run the demo from the `gemma3` directory:
 
 ```sh
 cd gemma3
-python src/infer.py
+python src/infer.py --instruct-model
 ```
 
-`-m`/`--model` defaults to the model downloaded during setup, and instruct (chat template) mode is enabled automatically when that default is an instruct model. Pass `-m` to use a different (e.g. a custom HF repo) model instead, and add `--instruct-model` when that model is an instruct model.
+`-m`/`--model` defaults to the model downloaded during setup. Pass `-m` to use a different (e.g. a custom HF repo) model instead.
 
 > [!NOTE]
 > The demo defaults to the DMA/dmabuf allocator with device I/O enabled. Use `--tda cpu` to run with the CPU allocator, or `--no-device-io` to pass user inputs as NumPy arrays.
@@ -82,14 +82,22 @@ Run `python src/infer.py -h` to see all available inference options.
 
 ## Validation
 
-Gemma 3 includes a validation script for text translation datasets. For example:
+`src/validate.py` runs the model with greedy decoding on 50 PIQA questions ([baber/piqa](https://huggingface.co/datasets/baber/piqa); Gemma 3 270M reports PIQA on its model card): each asks which of two solutions achieves a goal, and the answer passes when it picks the labelled one:
 
 ```sh
 cd gemma3
-python src/validate.py --max-samples 10
+python src/validate.py --instruct-model
 ```
 
-Run `python src/validate.py -h` to see all available validation options.
+The translation modes score OPUS-100 English to Spanish ([Helsinki-NLP/opus-100](https://huggingface.co/datasets/Helsinki-NLP/opus-100)) instead: `--mode bleu` (corpus BLEU-4) or `--mode teacher-forced` (next-token accuracy); `--config es-en` translates the other way:
+
+```sh
+python src/validate.py --instruct-model --mode bleu --samples 10
+```
+
+The rows are downloaded from Hugging Face on the first run and cached under `$MODELS/datasets/` (copy that folder to a board without network access). The data is not part of this repository: check the dataset card for its license and terms of use. `--dataset`, `--config`, `--split` and `--samples` select other data (the defaults are the `validation` list in `info.json`).
+
+The script prints PASS/FAIL against the demo's minimum accuracy and exits 1 on FAIL; `--metrics-out` records the same metrics as `src/infer.py`. Run `python src/validate.py -h` to see all available validation options.
 
 ## Build the model
 
