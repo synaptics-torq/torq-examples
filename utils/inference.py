@@ -125,6 +125,25 @@ class BaseManagedCacheRunner(VMFBInferenceRunner):
         ...
 
 
+def _cache_rows_axes(out_shapes, cache_shapes) -> tuple[list[int | None], int | None]:
+    """Axis of the new rows in each cache output (None if it replaces the whole cache) and the context capacity.
+
+    A read-only KV cache output is shorter than its cache along the rows axis. A ring
+    cache filled by one chunk has its cache's shape, so a full-size output is a ring
+    only if it is a KV cache: shaped like the others except for fewer rows. Other
+    caches, e.g. LFM2.5 conv states, are replaced.
+    """
+    axes = [next((a for a, (o, c) in enumerate(zip(out, cache)) if o < c), None) for out, cache in zip(out_shapes, cache_shapes)]
+    kv = [tuple(cache) for axis, cache in zip(axes, cache_shapes) if axis is not None]
+    if not kv:
+        return axes, None
+    seq = next(a for a in axes if a is not None)
+    capacity = max(cache[seq] for cache in kv)
+    kv_shape = kv[0][:seq] + kv[0][seq + 1:]
+    is_ring = lambda c: len(c) == len(kv[0]) and c[:seq] + c[seq + 1:] == kv_shape and c[seq] < capacity
+    return [seq if axis is None and is_ring(tuple(cache)) else axis for axis, cache in zip(axes, cache_shapes)], capacity
+
+
 class ManagedSelfAttnCacheRunner(BaseManagedCacheRunner):
     """VMFBInferenceRunner with managed self-attention KV cache.
 
@@ -162,20 +181,12 @@ class ManagedSelfAttnCacheRunner(BaseManagedCacheRunner):
         cache_info = in_info[len(in_info) - self._n_kv:]
         self._kv_init = [np.zeros(info.shape, dtype=np.dtype(info.dtype)) for info in cache_info]
         self._kv_cache = [self.allocate_device_array(z) for z in self._kv_init]
-        # Axis of the new rows in each cache output, None if it is the whole cache.
-        self._rows_axis = [
-            next((a for a, (o, c) in enumerate(zip(out.shape, cache.shape)) if o < c), None)
-            for out, cache in zip(self.outputs_info[self._cache_start_idx:], cache_info)
-        ]
-        self._seq_axis = next((a for a in self._rows_axis if a is not None), 2)
-        self._kv_seq_len = max(
-            (cache.shape[a] for a, cache in zip(self._rows_axis, cache_info) if a is not None), default=None
+        self._rows_axis, self._kv_seq_len = _cache_rows_axes(
+            [out.shape for out in self.outputs_info[self._cache_start_idx:]],
+            [cache.shape for cache in cache_info],
         )
+        self._seq_axis = next((a for a in self._rows_axis if a is not None), 2)
         if self._kv_seq_len is not None:
-            self._rows_axis = [
-                self._seq_axis if axis is None and cache.shape[self._seq_axis] < self._kv_seq_len else axis
-                for axis, cache in zip(self._rows_axis, cache_info)
-            ]
             self._copy_semaphore = self.device.create_semaphore(0)
             self._copies = 0
 
@@ -296,7 +307,8 @@ class ManagedSelfAttnCacheRunner(BaseManagedCacheRunner):
         if seq_axis is None:
             seq_axis = self._seq_axis
         if self._kv_seq_len is not None and any(
-            cache.shape[seq_axis] < self._kv_seq_len for cache in self._kv_cache
+            axis is not None and cache.shape[axis] < self._kv_seq_len
+            for axis, cache in zip(self._rows_axis, self._kv_cache)
         ):
             raise ValueError("Ring caches require reset and token replay rather than shifting slots")
         for i in range(self._n_kv):

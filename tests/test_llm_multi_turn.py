@@ -320,3 +320,16 @@ def test_managed_cache_wraps_each_cache_copy(monkeypatch):
     runner._write_rows([(0, array(3, "r")), (1, array(3, "g"))], 2)
     assert copies == [("r", "ring", 0, 16, 8), ("r", "ring", 8, 0, 16),
                       ("g", "global", 0, 16, 24)]
+
+
+def test_cache_rows_axes_keeps_full_size_conv_states():
+    from utils.inference import _cache_rows_axes
+
+    # LFM2.5: a [1, 1024, 3] conv state is not a ring, even though 1024 < 2048 rows.
+    caches = [(1, 1024, 3), (1, 2048, 2, 64), (1, 511, 2, 64)]
+    outputs = [(1, 1024, 3), (1, 1, 2, 64), (1, 1, 2, 64)]
+    assert _cache_rows_axes(outputs, caches) == ([None, 1, 1], 2048)
+    # A chunk that fills a whole ring has the ring's shape.
+    assert _cache_rows_axes([(1, 1024, 3), (1, 511, 2, 64), (1, 511, 2, 64)], caches) == ([None, 1, 1], 2048)
+    # Full-cache models replace every cache.
+    assert _cache_rows_axes(caches, caches) == ([None, None, None], None)
