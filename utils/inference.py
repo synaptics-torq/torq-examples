@@ -16,6 +16,7 @@ import numpy.typing as npt
 from torq.runtime import VMFBInferenceRunner
 from iree.runtime import DeviceArray, HalCommandBuffer
 
+from utils.inference_cache import CacheBase, FullStateCache, ReadOnlyKVCache, cache_rows_axes
 from utils.log import add_logging_args
 from utils.terminal import InferenceStopInput
 
@@ -130,12 +131,38 @@ class ManagedSelfAttnCacheRunner(BaseManagedCacheRunner):
 
     For decoder-only architectures (e.g. Gemma, LLaMA).
 
-    Assumes model outputs layout: [..., self_v0, self_k0, self_v1, self_k1, ..., self_vN, self_kN].
+    One object owns each cache's tensor and update behavior::
 
-    A cache output either replaces its cache input, or holds only the step's new
-    rows (read-only KV cache models): it is then shorter than the cache along one
-    axis, and the rows are copied into the cache at the step position, input
-    ``position_idx``.
+        CacheBase
+        +-- FullStateCache         full-state replacement (also conv states)
+        +-- ReadOnlyKVCache       new-row writes, ring=True for modulo slots
+
+    Cache inputs are trailing inputs; updates start at ``cache_start_idx`` in
+    outputs and follow the same cache order::
+
+        inputs:  [tokens, position, ..., cache_0, cache_1, ...]
+        outputs: [logits,           ..., update_0, update_1, ...]
+
+    With H KV heads, D head size, global capacity 1024 and chunk size T::
+
+        Cache layout          Input                  Output
+        Legacy full-cache     [1, 2*H, 1024, D]  ->   [1, 2*H, 1024, D]
+        Read-only global      [1, 1024, 2*H, D]  ->   [1, T, 2*H, D]
+        Read-only ring        [1, 511, 2*H, D]   ->   [1, T, 2*H, D]
+
+    The caller supplies absolute start position p via input ``position_idx``;
+    this runner reads it, rather than maintaining its own token counter. For
+    each new row j=0..T-1, writes are equivalent to (other axes omitted)::
+
+        Legacy:  cache = update
+        Global:  cache[p + j] = update[j]
+        Ring:    cache[(p + j) % capacity] = update[j]
+
+    Decode uses T=1; batched prefill uses T>1. Ring capacity W-1 comes from the
+    input shape, not config. Exported attention masks must use the same modulo
+    slot order. A chunk may fill a ring but must fit every KV cache. Other
+    full-size states, such as conv states, replace their inputs. See
+    ``utils.inference_cache`` for the shape-based classification.
 
     Args:
         model_path: Path to the ``.vmfb`` file.
@@ -160,43 +187,46 @@ class ManagedSelfAttnCacheRunner(BaseManagedCacheRunner):
 
         in_info = self.inputs_info
         cache_info = in_info[len(in_info) - self._n_kv:]
-        self._kv_init = [np.zeros(info.shape, dtype=np.dtype(info.dtype)) for info in cache_info]
-        self._kv_cache = [self.allocate_device_array(z) for z in self._kv_init]
-        # Axis of the new rows in each cache output, None if it is the whole cache.
-        self._rows_axis = [
-            next((a for a, (o, c) in enumerate(zip(out.shape, cache.shape)) if o < c), None)
-            for out, cache in zip(self.outputs_info[self._cache_start_idx:], cache_info)
-        ]
-        self._seq_axis = next((a for a in self._rows_axis if a is not None), 2)
-        self._kv_seq_len = next(
-            (cache.shape[a] for a, cache in zip(self._rows_axis, cache_info) if a is not None), None
+        rows_axes, self._kv_seq_len = cache_rows_axes(
+            [out.shape for out in self.outputs_info[self._cache_start_idx:]],
+            [cache.shape for cache in cache_info],
         )
+        self._caches: list[CacheBase] = []
+        for info, axis in zip(cache_info, rows_axes):
+            initial = np.zeros(info.shape, dtype=np.dtype(info.dtype))
+            if axis is None:
+                cache = FullStateCache(initial, self.allocate_device_array)
+            else:
+                cache = ReadOnlyKVCache(
+                    initial, self.allocate_device_array, axis,
+                    ring=initial.shape[axis] < self._kv_seq_len,
+                )
+            self._caches.append(cache)
         if self._kv_seq_len is not None:
             self._copy_semaphore = self.device.create_semaphore(0)
             self._copies = 0
 
     @property
     def kv_seq_len(self) -> int | None:
-        """Cache length along the rows axis of a read-only KV cache model."""
+        """Global context capacity for read-only KV caches, or None for full-cache outputs."""
         return self._kv_seq_len
 
-    def _write_rows(self, rows: list[tuple[int, DeviceArray]], position: int) -> None:
-        """Copy each cache's new rows into it at *position*, in one submission."""
-        cb = HalCommandBuffer(self.device)
-        for i, out in rows:
-            cache, axis = self._kv_cache[i], self._rows_axis[i]
-            n, length = out.shape[axis], cache.shape[axis]
-            inner = int(np.prod(cache.shape[axis + 1:])) * np.dtype(cache.dtype).itemsize
-            src, dst = out._buffer_view.get_buffer(), cache._buffer_view.get_buffer()
-            # One contiguous block per index of the leading axes (one for a time-major cache).
-            for b in range(int(np.prod(cache.shape[:axis]))):
-                cb.copy(src, dst, b * n * inner, (b * length + position) * inner, n * inner)
-        cb.end()
-        self._copies += 1
-        self.device.queue_execute(
-            cb, [(self._copy_semaphore, self._copies - 1)], [(self._copy_semaphore, self._copies)]
-        )
-        self._copy_semaphore.wait(self._copies)
+    def _update_caches(self, outputs: list[DeviceArray], position: int) -> None:
+        """Validate all outputs, apply each cache policy, then submit one copy batch."""
+        if len(outputs) != len(self._caches):
+            raise ValueError("Cache output count does not match managed caches")
+        for cache, out in zip(self._caches, outputs):
+            cache.validate_output(out.shape, position)
+        cb = HalCommandBuffer(self.device) if self._kv_seq_len is not None else None
+        for cache, out in zip(self._caches, outputs):
+            cache.update(out, position, cb)
+        if cb is not None:
+            cb.end()
+            self._copies += 1
+            self.device.queue_execute(
+                cb, [(self._copy_semaphore, self._copies - 1)], [(self._copy_semaphore, self._copies)]
+            )
+            self._copy_semaphore.wait(self._copies)
 
     @property
     def n_cache_inputs(self) -> int:
@@ -215,100 +245,72 @@ class ManagedSelfAttnCacheRunner(BaseManagedCacheRunner):
                 for x in user_inputs
             ]
 
+        position = 0
         if self._kv_seq_len is not None:
             position = int(np.asarray(user_inputs[self._position_idx]).reshape(-1)[0])
-
-        full_inputs = user_inputs + self._kv_cache
+        full_inputs = user_inputs + [cache.tensor for cache in self._caches]
 
         results = super()._infer(full_inputs)
 
-        # Outputs from cache_start_idx onward are updated KV caches or their new rows.
-        rows = []
-        for i in range(self._n_kv):
-            out = results[self._cache_start_idx + i]
-            if self._rows_axis[i] is None:
-                self._kv_cache[i] = out
-            else:
-                rows.append((i, out))
-        if rows:
-            self._write_rows(rows, position)
+        self._update_caches(results[self._cache_start_idx:], position)
 
         return results[:self._cache_start_idx]
 
     def reset_kv(self) -> None:
-        """Reset all KV caches to zeros."""
-        # Mutate the list in place so other runners sharing it (see
-        # share_kv_cache) observe the reset.
-        for i, z in enumerate(self._kv_init):
-            self._kv_cache[i] = self.allocate_device_array(z)
+        """Reset shared cache objects so every runner sees the new tensors."""
+        for cache in self._caches:
+            cache.reset()
 
     def save_kv_state(self) -> list[np.ndarray]:
         """Snapshot the current KV-cache state to host NumPy arrays."""
-        return [kv.to_host().copy() for kv in self._kv_cache]
+        return [cache.snapshot() for cache in self._caches]
 
     def restore_kv_state(self, state: list[np.ndarray]) -> None:
-        """Restore KV caches from a previously saved snapshot."""
-        for i, arr in enumerate(state):
-            self._kv_cache[i] = self.allocate_device_array(arr)
+        """Validate and allocate a snapshot before replacing any shared tensors."""
+        if len(state) != len(self._caches):
+            raise ValueError("Snapshot cache count does not match managed caches")
+        for cache, arr in zip(self._caches, state):
+            if arr.shape != cache.initial.shape or arr.dtype != cache.initial.dtype:
+                raise ValueError("Snapshot cache shape or dtype does not match managed cache")
+        tensors = [self.allocate_device_array(arr) for arr in state]
+        for cache, tensor in zip(self._caches, tensors):
+            cache.tensor = tensor
 
     def share_kv_cache(self, owner: "ManagedSelfAttnCacheRunner") -> None:
         """Read/write the same cache tensors as *owner*.
 
-        A batched prefill model has the same per-layer cache layout as the
-        decode model, so both runners can use one set of on-device cache
-        buffers: a prefill chunk extends the context in place and the next
-        decode step continues from the very same buffers with no host
-        round-trip between them.
+        Decode and prefill have matching per-layer cache shapes and dtypes::
+
+            prefill._caches ----+
+                                +--> [cache objects] --> live device tensors
+            owner._caches ------+
+
+            prefill at p, T rows -> writes positions p .. p+T-1
+            decode at p+T        -> continues from the same buffers
+
+        The cache objects are shared, so replacing a tensor or resetting is visible to
+        both runners. No host round-trip is needed between prefill and decode.
+        Reject new-row outputs larger than a cache before sharing, using the
+        decode model's cache policy.
         """
-        if len(self._kv_init) != len(owner._kv_init):
+        if len(self._caches) != len(owner._caches):
             raise ValueError(
-                "Cannot share KV cache: model has "
-                f"{len(self._kv_init)} cache tensors, owner has {len(owner._kv_init)}."
+                f"Cannot share KV cache: model has {len(self._caches)} cache tensors, "
+                f"owner has {len(owner._caches)}."
             )
-        for mine, theirs in zip(self._kv_init, owner._kv_init):
-            if tuple(mine.shape) != tuple(theirs.shape) or mine.dtype != theirs.dtype:
-                raise ValueError(
-                    "Cannot share KV cache: tensor mismatch "
-                    f"({tuple(mine.shape)}/{mine.dtype} vs "
-                    f"{tuple(theirs.shape)}/{theirs.dtype})."
-                )
-        self._kv_cache = owner._kv_cache
-
-    def shift_kv(
-        self, keep_last_n: int, seq_axis: int | None = None, protect_first_n: int = 0,
-        *, valid_length: int | None = None,
-    ) -> None:
-        """Shift the last *keep_last_n* entries to just after the first
-        *protect_first_n* positions, zeroing the rest.
-
-        *valid_length* is the occupied cache length; defaults to the full cache.
-        """
-        if seq_axis is None:
-            seq_axis = self._seq_axis
-        for i in range(self._n_kv):
-            host = self._kv_cache[i].to_host()
-            seq_len = host.shape[seq_axis]
-            end = seq_len if valid_length is None else valid_length
-            if not 0 <= protect_first_n <= end <= seq_len:
-                raise ValueError("Invalid occupied KV cache length or protected prefix")
-            dest_start = protect_first_n
-            if dest_start + keep_last_n >= seq_len:
-                continue
-            if not 0 <= keep_last_n <= end - protect_first_n:
-                raise ValueError("Cannot retain more KV entries than are occupied")
-            new = np.zeros_like(host)
-            # Preserve the protected prefix.
-            if protect_first_n > 0:
-                pfx = [slice(None)] * host.ndim
-                pfx[seq_axis] = slice(0, protect_first_n)
-                new[tuple(pfx)] = host[tuple(pfx)]
-            # Copy the last keep_last_n entries right after the prefix.
-            src = [slice(None)] * host.ndim
-            dst = [slice(None)] * host.ndim
-            src[seq_axis] = slice(end - keep_last_n, end)
-            dst[seq_axis] = slice(dest_start, dest_start + keep_last_n)
-            new[tuple(dst)] = host[tuple(src)]
-            self._kv_cache[i] = self.allocate_device_array(new)
+        for i, (mine, theirs) in enumerate(zip(self._caches, owner._caches)):
+            if mine.initial.shape != theirs.initial.shape or mine.initial.dtype != theirs.initial.dtype:
+                raise ValueError("Cannot share KV cache: tensor shape or dtype mismatch")
+            if type(mine) is not type(theirs) or (
+                isinstance(mine, ReadOnlyKVCache)
+                and (mine.rows_axis != theirs.rows_axis or mine.ring != theirs.ring)
+            ):
+                raise ValueError("Cannot share KV cache: update policy mismatch")
+            try:
+                theirs.validate_output(self.outputs_info[self._cache_start_idx + i].shape)
+            except ValueError as exc:
+                raise ValueError(f"Cannot share KV cache: output {i}: {exc}") from exc
+        self._caches = owner._caches
 
 
 class ManagedEncDecCacheRunner(BaseManagedCacheRunner):
@@ -648,9 +650,6 @@ class SplitLMHeadRunner:
 
     def restore_kv_state(self, state) -> None:
         self._body.restore_kv_state(state)
-
-    def shift_kv(self, *args, **kwargs) -> None:
-        self._body.shift_kv(*args, **kwargs)
 
 
 # ── Shared inference CLI ─────────────────────────────────────────────────────
