@@ -302,7 +302,8 @@ class TestPrefillModelSetup:
     @pytest.mark.skipif(not REAL_NUMPY, reason="requires real numpy")
     @pytest.mark.parametrize("chunk", [3, 4])
     def test_prefill_chunk_must_fit_ring_before_sharing(self, chunk):
-        from utils.inference import ManagedSelfAttnCacheRunner, _cache_rows_axes
+        from utils.inference import ManagedSelfAttnCacheRunner
+        from utils.inference_cache import FullStateCache, ReadOnlyKVCache, cache_rows_axes
 
         def body(size):
             inputs = _decode_inputs(token_shape=((1, size, HIDDEN), F32))
@@ -312,27 +313,34 @@ class TestPrefillModelSetup:
                 outputs[i] = TensorInfo((1, 2, size, 4), F32)
             result = FakeBody(inputs, outputs)
             result._cache_start_idx = 1
-            result._kv_init = [np.zeros(t.shape, dtype=t.dtype) for t in inputs[-4:]]
-            result._kv_cache = list(result._kv_init)
-            result._rows_axis, _ = _cache_rows_axes(
+            axes, capacity = cache_rows_axes(
                 [t.shape for t in outputs[1:]], [t.shape for t in inputs[-4:]],
             )
+            result._caches = []
+            for t, axis in zip(inputs[-4:], axes):
+                initial = np.zeros(t.shape, dtype=t.dtype)
+                cache = (
+                    FullStateCache(initial, np.copy) if axis is None
+                    else ReadOnlyKVCache(initial, np.copy, axis, ring=initial.shape[axis] < capacity)
+                )
+                result._caches.append(cache)
             return result
 
         runner = _liquid()
         runner._max_seq_len = 16
         runner._model = body(1)
         prefill = body(chunk)
-        original_cache = prefill._kv_cache
+        original_cache = prefill._caches
         with patch.object(FakeBody, "share_kv_cache", ManagedSelfAttnCacheRunner.share_kv_cache):
             if chunk > 3:
-                with pytest.raises(ValueError, match="4 new rows, exceeding cache capacity 3"):
+                with pytest.raises(ValueError, match="4 new rows, capacity 3"):
                     self._setup(runner, prefill)
-                assert prefill._kv_cache is original_cache
+                assert prefill._caches is original_cache
             else:
                 self._setup(runner, prefill)
-                assert prefill._kv_cache is runner._model._kv_cache
-                assert prefill._rows_axis == [None, 2, None, 2]
+                assert prefill._caches is runner._model._caches
+                assert isinstance(prefill._caches[0], FullStateCache)
+                assert prefill._caches[-1].ring
 
     def test_prefill_mask_mismatch_rejected(self):
         runner = _liquid()
