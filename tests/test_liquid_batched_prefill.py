@@ -284,18 +284,55 @@ class TestPrefillModelSetup:
         with pytest.raises(ValueError, match="matches neither"):
             self._setup(runner, prefill_body)
 
-    def test_prefill_size_exceeding_max_seq_len_rejected(self):
+    @pytest.mark.parametrize("chunk", [4, 8])
+    def test_prefill_size_at_or_above_max_seq_len_rejected(self, chunk):
         runner = _liquid()
         decode_body = FakeBody(_decode_inputs(), _decode_outputs())
         runner._model = decode_body
         runner._max_seq_len = 4
         prefill_body = FakeBody(
-            _decode_inputs(token_shape=((1, 8, HIDDEN), F32)),
+            _decode_inputs(token_shape=((1, chunk, HIDDEN), F32)),
             _decode_outputs(primary=((1, 1, LOGITS), F32)),
         )
 
-        with pytest.raises(ValueError, match="exceeds the model max sequence length"):
+        with pytest.raises(ValueError, match="must be smaller than the model max sequence length"):
             self._setup(runner, prefill_body)
+        assert prefill_body.shared_with is None
+
+    @pytest.mark.skipif(not REAL_NUMPY, reason="requires real numpy")
+    @pytest.mark.parametrize("chunk", [3, 4])
+    def test_prefill_chunk_must_fit_ring_before_sharing(self, chunk):
+        from utils.inference import ManagedSelfAttnCacheRunner, _cache_rows_axes
+
+        def body(size):
+            inputs = _decode_inputs(token_shape=((1, size, HIDDEN), F32))
+            inputs[-1] = TensorInfo((1, 2, 3, 4), F32)
+            outputs = _decode_outputs()
+            for i in (2, 4):
+                outputs[i] = TensorInfo((1, 2, size, 4), F32)
+            result = FakeBody(inputs, outputs)
+            result._cache_start_idx = 1
+            result._kv_init = [np.zeros(t.shape, dtype=t.dtype) for t in inputs[-4:]]
+            result._kv_cache = list(result._kv_init)
+            result._rows_axis, _ = _cache_rows_axes(
+                [t.shape for t in outputs[1:]], [t.shape for t in inputs[-4:]],
+            )
+            return result
+
+        runner = _liquid()
+        runner._max_seq_len = 16
+        runner._model = body(1)
+        prefill = body(chunk)
+        original_cache = prefill._kv_cache
+        with patch.object(FakeBody, "share_kv_cache", ManagedSelfAttnCacheRunner.share_kv_cache):
+            if chunk > 3:
+                with pytest.raises(ValueError, match="4 new rows, exceeding cache capacity 3"):
+                    self._setup(runner, prefill)
+                assert prefill._kv_cache is original_cache
+            else:
+                self._setup(runner, prefill)
+                assert prefill._kv_cache is runner._model._kv_cache
+                assert prefill._rows_axis == [None, 2, None, 2]
 
     def test_prefill_mask_mismatch_rejected(self):
         runner = _liquid()

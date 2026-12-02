@@ -720,10 +720,10 @@ class DecoderOnlyLLMRunner(ABC):
             device_io=device_io,
         )
         prefill_size = self._query_prefill_size(prefill_body)
-        if prefill_size > self._max_seq_len:
+        if prefill_size >= self._max_seq_len:
             raise ValueError(
                 f"Batched prefill size {prefill_size} from '{prefill_path}' "
-                f"exceeds the model max sequence length {self._max_seq_len}."
+                f"must be smaller than the model max sequence length {self._max_seq_len}."
             )
         # The prefill model and the decode model have the same per-layer cache
         # layout; use one set of on-device buffers for both.

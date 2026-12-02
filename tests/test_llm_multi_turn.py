@@ -322,6 +322,22 @@ def test_managed_cache_wraps_each_cache_copy(monkeypatch):
                       ("g", "global", 0, 16, 24)]
 
 
+@pytest.mark.parametrize("cache_index,rows,position", [(0, 4, 0), (1, 2, 7), (0, 1, -1)])
+def test_managed_cache_rejects_invalid_writes(monkeypatch, cache_index, rows, position):
+    from utils import inference
+
+    command_buffer = Mock()
+    monkeypatch.setattr(inference, "HalCommandBuffer", lambda device: command_buffer)
+    monkeypatch.setattr(inference.ManagedSelfAttnCacheRunner, "device", property(lambda self: None), raising=False)
+    runner = object.__new__(inference.ManagedSelfAttnCacheRunner)
+    runner._kv_cache = [SimpleNamespace(shape=(1, 3, 2, 1)), SimpleNamespace(shape=(1, 8, 2, 1))]
+    runner._rows_axis = [1, 1]
+    runner._kv_seq_len = 8
+    with pytest.raises(ValueError, match="KV cache write exceeds capacity"):
+        runner._write_rows([(cache_index, SimpleNamespace(shape=(1, rows, 2, 1)))], position)
+    command_buffer.copy.assert_not_called()
+
+
 def test_cache_rows_axes_keeps_full_size_conv_states():
     from utils.inference import _cache_rows_axes
 
@@ -333,3 +349,7 @@ def test_cache_rows_axes_keeps_full_size_conv_states():
     assert _cache_rows_axes([(1, 1024, 3), (1, 511, 2, 64), (1, 511, 2, 64)], caches) == ([None, 1, 1], 2048)
     # Full-cache models replace every cache.
     assert _cache_rows_axes(caches, caches) == ([None, None, None], None)
+    # Rank alone does not identify KV: a rank-4 state with different non-row dimensions is replaced.
+    assert _cache_rows_axes(
+        [(1, 7, 3, 64), *outputs[1:]], [(1, 7, 3, 64), *caches[1:]],
+    ) == ([None, 1, 1], 2048)
