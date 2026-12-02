@@ -74,6 +74,14 @@ Individual demos also have their own `setup_demo.py` for customizing setup, but 
 
 Downloaded models are stored in `./models/` by default. Override with the `$MODELS` environment variable. Setup writes a small `.manifest.json` next to each downloaded model, so re-running setup reuses complete downloads and repairs incomplete model directories.
 
+The shared Hugging Face and URL download helpers log each file's path,
+actual size in bytes, elapsed time in seconds, and average effective speed in
+MiB/s at the default INFO level. The effective speed is file size divided by
+the whole download-call duration (including request/metadata waits, retries,
+cache handling, and file writes), not a measurement of network bandwidth.
+Existing local files are logged as `download skipped`, without a transfer
+speed; an unmeasurably short duration reports `average_speed=n/a`.
+
 ### Model versions
 
 This repo's version is recorded in the `VERSION` file at the root and tracks the torq-compiler release the demos are tested against. `requirements.txt` pins `torq-runtime` to exactly that version, so after pulling a new torq-examples release, re-run `pip install -r requirements.txt`; setup and every demo warn when the installed runtime does not match `VERSION`. Model compatibility is judged on `major.minor` only, since patch releases are guaranteed not to break it: torq-runtime `2.3.1` with `VERSION` `2.3.1` runs models tagged `v2.3.*`. Built-in model repos on Hugging Face carry matching tags, so a checkout of examples `2.3.4` downloads and maintains the models at tag `v2.3.4`, or at the newest `v2.3.*` tag if the repo has no `v2.3.4`. Setup **fails loudly** if no tag of that series exists in a model repo.

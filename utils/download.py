@@ -28,6 +28,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
+from time import perf_counter
 from typing import Final
 
 __all__ = [
@@ -77,10 +78,26 @@ class ModelVersionNotFoundError(DownloadError):
     """
 
 
+def _log_download_complete(filename: Path, started: float) -> None:
+    elapsed = perf_counter() - started
+    size_bytes = filename.stat().st_size
+    average_speed = (
+        f"{size_bytes / elapsed / (1024 * 1024):.3f} MiB/s"
+        if elapsed > 0 else "n/a"
+    )
+    logger.info(
+        "Download complete: file=%s size_bytes=%d elapsed=%.3fs average_speed=%s",
+        filename, size_bytes, elapsed, average_speed,
+    )
+
+
 def download_from_url(url: str, filename: str | os.PathLike, chunk_size: int = 8192):
     filename = Path(filename)
     if filename.exists():
-        logger.debug("File found locally at: %s", filename)
+        logger.info(
+            "Using local file (download skipped): file=%s size_bytes=%d",
+            filename, filename.stat().st_size,
+        )
         return filename
 
     filename.parent.mkdir(exist_ok=True, parents=True)
@@ -89,6 +106,8 @@ def download_from_url(url: str, filename: str | os.PathLike, chunk_size: int = 8
     from tqdm import tqdm
 
     logger.debug("Attempting download from %s...", url)
+    logger.info("Downloading file: %s", filename)
+    started = perf_counter()
     response = requests.get(url, stream=True)
     response.raise_for_status()
 
@@ -101,7 +120,7 @@ def download_from_url(url: str, filename: str | os.PathLike, chunk_size: int = 8
                 f.write(chunk)
                 progress.update(len(chunk))
     progress.close()
-    logger.debug("Download completed.")
+    _log_download_complete(filename, started)
 
     return filename
 
@@ -125,19 +144,24 @@ def download_from_hf(
     local_file.parent.mkdir(parents=True, exist_ok=True)
 
     if local_file.exists():
-        logger.debug("File found locally at: %s", local_file)
+        logger.info(
+            "Using local file (download skipped): file=%s size_bytes=%d",
+            local_file, local_file.stat().st_size,
+        )
         return local_file
 
     from huggingface_hub import hf_hub_download
 
     logger.debug("Attempting to download %s from %s (revision=%s)...", filename, repo_id, revision)
+    logger.info("Downloading file: %s (revision=%s)", local_file, revision)
+    started = perf_counter()
     hf_hub_download(
         repo_id=repo_id,
         filename=filename,
         local_dir=str(base_dir / repo_id),
         revision=revision,
     )
-    logger.debug("Download from HuggingFace completed.")
+    _log_download_complete(local_file, started)
     return local_file
 
 

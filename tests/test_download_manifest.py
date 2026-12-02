@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright © 2026 Synaptics Incorporated.
 
 import json
+import logging
 import os
 from unittest import mock
 
@@ -16,6 +17,8 @@ from utils.download import (
     base_dir_for,
     check_model_status,
     clear_model_dir,
+    download_from_hf,
+    download_from_url,
     ensure_model,
     get_hf_file_info as real_get_hf_file_info,
     get_hf_revision,
@@ -23,6 +26,104 @@ from utils.download import (
     verify_manifest,
     write_manifest,
 )
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "expected_speed"),
+    [(4.0, "0.500 MiB/s"), (0.0, "n/a")],
+)
+def test_hf_download_logs_file_size_elapsed_and_speed(
+    tmp_path, caplog, elapsed, expected_speed,
+):
+    pytest.importorskip("huggingface_hub")
+    target = tmp_path / "org" / "repo" / "nested" / "model.vmfb"
+
+    def download(**kwargs):
+        target.write_bytes(b"x" * (2 * 1024 * 1024))
+        return str(target)
+
+    with (
+        mock.patch("huggingface_hub.hf_hub_download", side_effect=download) as hub,
+        mock.patch("utils.download.perf_counter", side_effect=[10.0, 10.0 + elapsed]),
+        caplog.at_level(logging.INFO, logger="utils.download"),
+    ):
+        result = download_from_hf(
+            "org/repo", "nested/model.vmfb", tmp_path, revision="v2.3.0",
+        )
+
+    assert result == target
+    hub.assert_called_once_with(
+        repo_id="org/repo", filename="nested/model.vmfb",
+        local_dir=str(tmp_path / "org" / "repo"), revision="v2.3.0",
+    )
+    assert str(target) in caplog.text
+    assert "size_bytes=2097152" in caplog.text
+    assert f"elapsed={elapsed:.3f}s" in caplog.text
+    assert f"average_speed={expected_speed}" in caplog.text
+
+
+def test_url_download_logs_actual_size_without_content_length(tmp_path, caplog):
+    pytest.importorskip("requests")
+    pytest.importorskip("tqdm")
+    target = tmp_path / "model.vmfb"
+    response = mock.Mock()
+    response.headers = {}
+    response.iter_content.return_value = [b"a" * 1024, b"", b"b" * 1024]
+
+    with (
+        mock.patch("requests.get", return_value=response),
+        mock.patch("tqdm.tqdm"),
+        mock.patch("utils.download.perf_counter", side_effect=[10.0, 12.0]),
+        caplog.at_level(logging.INFO, logger="utils.download"),
+    ):
+        result = download_from_url("https://example.test/model.vmfb", target)
+
+    assert result == target
+    assert target.read_bytes() == b"a" * 1024 + b"b" * 1024
+    assert "size_bytes=2048" in caplog.text
+    assert "elapsed=2.000s" in caplog.text
+    assert "average_speed=0.001 MiB/s" in caplog.text
+
+
+@pytest.mark.parametrize("source", ["hf", "url"])
+def test_existing_download_logs_reuse_without_network_or_transfer_speed(
+    tmp_path, caplog, source,
+):
+    pytest.importorskip("huggingface_hub")
+    pytest.importorskip("requests")
+    target = tmp_path / "org" / "repo" / "model.vmfb"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"existing")
+
+    with (
+        mock.patch("huggingface_hub.hf_hub_download") as hub,
+        mock.patch("requests.get") as get,
+        caplog.at_level(logging.INFO, logger="utils.download"),
+    ):
+        if source == "hf":
+            result = download_from_hf("org/repo", "model.vmfb", tmp_path)
+        else:
+            result = download_from_url("https://example.test/model.vmfb", target)
+
+    assert result == target
+    hub.assert_not_called()
+    get.assert_not_called()
+    assert "download skipped" in caplog.text
+    assert "size_bytes=8" in caplog.text
+    assert "average_speed=" not in caplog.text
+
+
+def test_failed_hf_download_propagates_without_success_metrics(tmp_path, caplog):
+    pytest.importorskip("huggingface_hub")
+    with (
+        mock.patch(
+            "huggingface_hub.hf_hub_download", side_effect=ConnectionError("offline"),
+        ),
+        caplog.at_level(logging.INFO, logger="utils.download"),
+        pytest.raises(ConnectionError, match="offline"),
+    ):
+        download_from_hf("org/repo", "model.vmfb", tmp_path)
+    assert "Download complete:" not in caplog.text
 
 
 def _make_copy(model_dir, repo_id, files, *, version=None, revision=None):
