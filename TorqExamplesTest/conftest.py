@@ -9,6 +9,8 @@ from typing import TextIO
 
 import pytest
 
+from torq.lab.pipeline.remote import ADBCommandRunner, RemoteCommandError
+
 
 SUITE_DIR = Path(__file__).resolve().parent
 WORKSPACE_ROOT = SUITE_DIR.parent
@@ -18,8 +20,10 @@ if str(WORKSPACE_ROOT) not in sys.path:
 from TorqExamplesTest.generate_test_summary import generate_summary
 from TorqExamplesTest.report_export import generate_json_report
 from TorqExamplesTest.dut_power_cycle import (
+    ADB_CHECK_TIMEOUT_SECONDS,
     ADB_SERIAL,
     DutPowerCycleError,
+    adb_device_is_online,
     power_cycle_dut,
 )
 
@@ -35,7 +39,7 @@ _STATE_ATTRIBUTE = "_torq_examples_plugin_state"
 
 @pytest.fixture(scope="session")
 def dut_ready() -> None:
-    """Power-cycle and verify the DUT before either pipeline stage starts."""
+    """Verify the DUT, power-cycling it on the host unless already prepared."""
     configured_serial = os.environ.get("TORQ_DUT_SERIAL", "").strip()
     if configured_serial and configured_serial != ADB_SERIAL:
         pytest.fail(
@@ -43,6 +47,39 @@ def dut_ready() -> None:
             f"TORQ_DUT_SERIAL is {configured_serial}"
         )
     os.environ["TORQ_DUT_SERIAL"] = ADB_SERIAL
+
+    host_prepared = (
+        os.environ.get("TORQ_DUT_POWER_CYCLE_HOST_PREPARED", "").strip() == "1"
+    )
+    in_test_container = (
+        os.environ.get("TORQ_HOST_SETUP_IN_CONTAINER", "").strip() == "1"
+    )
+    if in_test_container and not host_prepared:
+        pytest.fail(
+            "Containerized tests require the workflow to power-cycle the DUT "
+            "on the host first."
+        )
+    if host_prepared:
+        try:
+            result = ADBCommandRunner.list_devices(
+                timeout=ADB_CHECK_TIMEOUT_SECONDS,
+            )
+        except RemoteCommandError as exc:
+            pytest.fail(
+                "The host-prepared DUT could not be queried from the test "
+                f"container: {exc.output}"
+            )
+        if result.returncode != 0:
+            pytest.fail(
+                "ADB device query failed in the test container "
+                f"(exit {result.returncode}): {result.stderr}"
+            )
+        if not adb_device_is_online(result.stdout):
+            pytest.fail(
+                f"Host preflight completed, but ADB device {ADB_SERIAL} is "
+                f"not online in the test container:\n{result.stdout}"
+            )
+        return
 
     try:
         power_cycle_dut()

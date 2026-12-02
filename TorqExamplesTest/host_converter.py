@@ -8,14 +8,15 @@ with a compatible base image (ubuntu:24.04, glibc 2.39).
 
 Configuration (environment variables):
     TORQ_HOST_IMAGE      container image tag
-                         (default: torq-examples-host-setup:local)
+                         (default: torq-examples-host:local)
     TORQ_TEST_MODE       "release" (default): download the configured release
                          models from HF.
                          "dev": download pre-compiled models from HF using
-                         TORQ_MODEL_VERSION; no compiler is installed.
+                         TORQ_MODEL_VERSION; model compilation is not run.
     TORQ_MODEL_VERSION   model release to use in dev mode (required).
 
-The examples checkout is mounted at /examples (writable) so model
+The examples checkout keeps its actual path when reusing the pytest container,
+or is mounted at /examples in a dedicated container. Model
 artifacts land in <checkout>/models/<org>/<repo-id>/, exactly mirroring
 the legacy DUT layout that the push-to-board step expects. The container
 runs with the invoking host user's UID/GID so checkout files remain writable
@@ -55,15 +56,21 @@ class SetupResult:
 
 
 class HostSetupRunner:
-    """Orchestrates one long-lived container for all host-side demo setup."""
+    """Runs host-side demo setup in the test container or a dedicated container."""
 
     def __init__(self, examples_root: Path, log_dir: Path | None = None):
         self.examples_root = Path(examples_root).resolve()
         self.log_dir = Path(log_dir) if log_dir else self.examples_root / "logs"
-        self.image = os.getenv("TORQ_HOST_IMAGE", "torq-examples-host-setup:local")
+        self.image = os.getenv("TORQ_HOST_IMAGE", "torq-examples-host:local")
         self.test_mode = os.getenv("TORQ_TEST_MODE", "release").strip().lower()
         self.model_version = os.getenv("TORQ_MODEL_VERSION", "").strip()
         self.container = f"torq-host-setup-{os.getpid()}-{int(time.time())}"
+        self.in_test_container = (
+            os.getenv("TORQ_HOST_SETUP_IN_CONTAINER", "").strip() == "1"
+        )
+        self._container_examples_root = (
+            self.examples_root.as_posix() if self.in_test_container else "/examples"
+        )
         self._started = False
 
     # ------------------------------------------------------------- docker
@@ -81,6 +88,8 @@ class HostSetupRunner:
         return proc
 
     def docker_available(self) -> bool:
+        if self.in_test_container:
+            return True
         return self._docker("version", check=False).returncode == 0
 
     @staticmethod
@@ -90,12 +99,34 @@ class HostSetupRunner:
         return os.getuid(), os.getgid()
 
     def ensure_image(self) -> None:
-        context = Path(__file__).resolve().parent / "conversion"
+        if self.in_test_container:
+            return
+        context = Path(__file__).resolve().parent
+        wheel_path = os.getenv("TORQ_HOST_COMPILER_WHEEL", "").strip()
+        if not wheel_path:
+            raise HostSetupError(
+                "TORQ_HOST_COMPILER_WHEEL must point to the downloaded host compiler wheel"
+            )
+        wheel_path = Path(wheel_path).expanduser().resolve()
+        wheel_dir = (context / "host-wheel").resolve()
+        if wheel_path.parent != wheel_dir:
+            raise HostSetupError(
+                f"TORQ_HOST_COMPILER_WHEEL must be staged in {wheel_dir}: {wheel_path}"
+            )
+        wheel_filename = wheel_path.name
+        if (
+            not wheel_filename.startswith("torq_compiler-")
+            or not wheel_filename.endswith(".whl")
+        ):
+            raise HostSetupError(
+                f"TORQ_HOST_COMPILER_WHEEL is not a torq_compiler wheel: {wheel_path}"
+            )
         uid, gid = self._host_identity()
         print(f"[host_setup] building image {self.image} from {context}")
         self._docker(
             "build", "-f", str(context / "Dockerfile"), "-t", self.image,
             "--build-arg", f"HOST_UID={uid}", "--build-arg", f"HOST_GID={gid}",
+            "--build-arg", f"TORQ_HOST_COMPILER_WHEEL={wheel_filename}",
             str(context),
         )
 
@@ -117,6 +148,10 @@ class HostSetupRunner:
 
     def start(self) -> None:
         if self._started:
+            return
+        if self.in_test_container:
+            self._started = True
+            print("[host_setup] reusing the pytest container")
             return
         uid, gid = self._host_identity()
         args = [
@@ -154,10 +189,34 @@ class HostSetupRunner:
 
     def stop(self) -> None:
         if self._started:
-            self._docker("rm", "-f", self.container, check=False)
+            if not self.in_test_container:
+                self._docker("rm", "-f", self.container, check=False)
             self._started = False
 
     def _exec(self, script: str) -> SetupResult:
+        if self.in_test_container:
+            try:
+                proc = subprocess.run(
+                    ["bash", "-c", script],
+                    capture_output=True,
+                    text=True,
+                    timeout=7200,
+                    check=False,
+                )
+            except FileNotFoundError as exc:
+                raise HostSetupError("bash was not found in the test container") from exc
+            except subprocess.TimeoutExpired as exc:
+                stdout = exc.stdout or ""
+                stderr = exc.stderr or ""
+                if isinstance(stdout, bytes):
+                    stdout = stdout.decode(errors="replace")
+                if isinstance(stderr, bytes):
+                    stderr = stderr.decode(errors="replace")
+                raise HostSetupError(
+                    "host setup command timed out after 7200s\n"
+                    f"stdout:\n{stdout}\nstderr:\n{stderr}"
+                ) from exc
+            return SetupResult(proc.returncode, proc.stdout, proc.stderr)
         # A login shell can replace HOME with a base-image user's home for this UID.
         proc = self._docker("exec", self.container, "bash", "-c", script, check=False)
         return SetupResult(proc.returncode, proc.stdout, proc.stderr)
@@ -168,17 +227,15 @@ class HostSetupRunner:
 
         Runs in the container (both modes).
 
-        Both modes download pre-compiled models and do not install a compiler.
+        The compiler wheel is preinstalled in the image. Both modes currently
+        download pre-compiled models rather than invoking model compilation.
         A pinned model version (TORQ_MODEL_VERSION) is applied by setup_demo()
         in both modes.
         """
-        compiler_message = (
-            "compiler: not installed (dev mode: HF model download)"
-            if self.test_mode == "dev"
-            else "compiler: not installed (release mode)"
-        )
+        compiler_message = "compiler wheel: preinstalled in host image"
         script = f"""
             set -euo pipefail
+            cd {shlex.quote(self._container_examples_root)}
             if [ -f /host_ca/system.crt ]; then
                 cat /host_ca/system.crt /host_ca/custom/* 2>/dev/null > /work/cabundle.pem                     || cp /host_ca/system.crt /work/cabundle.pem
                 printf 'export REQUESTS_CA_BUNDLE=/work/cabundle.pem\\nexport SSL_CERT_FILE=/work/cabundle.pem\\nexport CURL_CA_BUNDLE=/work/cabundle.pem\\n' > /work/torq-ca.env
@@ -186,9 +243,10 @@ class HostSetupRunner:
             fi
             python3.12 -m venv /work/venv
             . /work/venv/bin/activate
-            [ -f /work/torq-ca.env ] && . /work/torq-ca.env || true
+            if [ -f /work/torq-ca.env ]; then
+                . /work/torq-ca.env
+            fi
             echo '{compiler_message}'
-            cd /examples
             pip install --no-cache-dir -r requirements.txt
             pip install --no-cache-dir -q hf_xet || echo 'hf_xet unavailable, using regular HTTP downloads'
             if [ -f /work/cabundle.pem ]; then
@@ -206,6 +264,28 @@ class HostSetupRunner:
         return result
 
     # ------------------------------------------------------------ demos
+    def _demo_script(self, dependencies: str, setup_command: str) -> str:
+        return f"""
+            set -euo pipefail
+            cd {shlex.quote(self._container_examples_root)}
+            . /work/venv/bin/activate
+            if [ -f /work/torq-ca.env ]; then
+                . /work/torq-ca.env
+            fi
+            run_stage() {{
+                local stage="$1"
+                local status=0
+                local TIMEFORMAT="[host_setup] stage=$stage elapsed=%3Rs"
+                printf '[host_setup] stage=%s started=%s\\n' \
+                    "$stage" "$(date -u +%FT%TZ)" >&2
+                time bash -euo pipefail -c "$2" || status=$?
+                printf '[host_setup] stage=%s exit_code=%s\\n' "$stage" "$status" >&2
+                return "$status"
+            }}
+            run_stage dependencies {shlex.quote(dependencies)}
+            run_stage model_setup {shlex.quote(setup_command)}
+        """
+
     def setup_demo(
         self, demo: str, app_dir: str = "", expected_model_dir: str = "",
         *, model_name: str | None = None,
@@ -245,14 +325,7 @@ class HostSetupRunner:
                 f"{shlex.quote(model_name)}{model_version_arg}"
             )
             log_stem = f"{demo}_{Path(model_name).name}_host_setup"
-        script = f"""
-            set -uo pipefail
-            . /work/venv/bin/activate
-            [ -f /work/torq-ca.env ] && . /work/torq-ca.env
-            cd /examples
-            {demo_req}
-            {setup_command}
-        """
+        script = self._demo_script(demo_req, setup_command)
         result = self._exec(script)
         if not result.passed:
             req_path = (
@@ -262,15 +335,19 @@ class HostSetupRunner:
                 req = req_path.group(1)
                 print(f"[host_setup] {demo}: missing packages reported; "
                       f"installing {req} and retrying")
-                retry_script = f"""
-                    set -uo pipefail
-                    . /work/venv/bin/activate
-                    [ -f /work/torq-ca.env ] && . /work/torq-ca.env
-                    pip install --no-cache-dir -r {shlex.quote(req)}
-                    cd /examples
-                    {setup_command}
-                """
-                result = self._exec(retry_script)
+                retry_script = self._demo_script(
+                    f"pip install --no-cache-dir -r {shlex.quote(req)}", setup_command,
+                )
+                retry_result = self._exec(retry_script)
+                retry_marker = "\n[host_setup] retry after missing dependencies\n"
+                result = SetupResult(
+                    retry_result.returncode,
+                    result.stdout + retry_marker + retry_result.stdout,
+                    result.stderr + retry_marker + retry_result.stderr,
+                )
+        for line in result.stderr.splitlines():
+            if line.startswith("[host_setup] stage="):
+                print(f"[host_setup] {log_stem}: {line[len('[host_setup] '):]}", flush=True)
         self._write_log(log_stem, result)
         if not result.passed:
             return result
@@ -360,7 +437,7 @@ def _standalone_main(argv: list[str]) -> int:
         if failed:
             print(f"\n!! container kept for debugging:")
             print(f"   docker exec -it {runner.container} bash")
-            print(f"   (venv: /opt/venv   examples: /examples)")
+            print(f"   (venv: /work/venv   examples: /examples)")
             print(f"   cleanup later: docker rm -f {runner.container}")
         else:
             runner.stop()

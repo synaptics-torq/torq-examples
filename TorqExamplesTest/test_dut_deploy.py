@@ -11,8 +11,8 @@ test_dut_profile[<case>]: per-model-dir profiling cases (repo-root profile.py,
 
 Requires on the host:
     the DUT attached to adb; the board is acquired through
-    torq.utils.boards (shared control-file locking, like the legacy
-    executor). TORQ_DUT_SERIAL pins a specific board (still locked);
+    the suite's shared ADB control-file lock, like the legacy executor.
+    TORQ_DUT_SERIAL pins a specific board (still locked);
     TORQ_BOARDS_CONTROL overrides the control-file path.
     TORQ_DUT_RUNTIME_WHEEL  aarch64 torq-runtime wheel path
     TORQ_DUT_KO             syna_npu.ko path

@@ -10,7 +10,7 @@ TorqExamplesTest has two test modes, selected by TORQ_TEST_MODE:
     release (default): download and validate models already published on
         Hugging Face using the normal release version resolution.
     dev: download pre-compiled models from Hugging Face pinned by
-        TORQ_MODEL_VERSION. No compiler or model compilation is involved.
+        TORQ_MODEL_VERSION. Model compilation is not invoked.
 
 Model preparation runs on the CI host inside a Docker container (see
 host_converter.py), producing artifacts for subsequent DUT deployment
@@ -45,8 +45,13 @@ def host_setup(dut_ready: None) -> HostSetupRunner:
         runner.ensure_image()
         runner.start()
         setup_completed_at = datetime.now(timezone.utc)
+        container_ready_message = (
+            "pytest container ready"
+            if getattr(runner, "in_test_container", False)
+            else "image build and container startup completed"
+        )
         print(
-            "[host_setup] image build and container startup completed at "
+            f"[host_setup] {container_ready_message} at "
             f"{setup_completed_at.isoformat(timespec='seconds')} "
             f"(elapsed: {time.perf_counter() - setup_started:.1f}s)",
             flush=True,
@@ -57,16 +62,11 @@ def host_setup(dut_ready: None) -> HostSetupRunner:
 
 
 def test_host_setup_environment(host_setup: HostSetupRunner) -> None:
-    """Host environment is ready without installing a compiler in either mode."""
+    """Host environment is ready with the image's compiler wheel available."""
     setup_started_at = datetime.now(timezone.utc)
     setup_started = time.perf_counter()
     result = host_setup.setup_environment()
-    if host_setup.test_mode == "dev":
-        assert "compiler: not installed (dev mode: HF model download)" in result.stdout, (
-            "dev model downloads must not depend on a compiler installation"
-        )
-    else:
-        assert "compiler: not installed (release mode)" in result.stdout
+    assert "compiler wheel: preinstalled in host image" in result.stdout
     assert "host environment ready" in result.stdout
     print(
         "[host_setup] environment setup completed at "

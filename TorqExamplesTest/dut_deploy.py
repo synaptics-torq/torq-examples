@@ -23,14 +23,12 @@ Inference commands are ported 1:1 from the legacy DUT-driven builder
 remote globs to host-side resolution against the pushed model dirs.
 
 Board control:
-    Boards are acquired through torq.utils.boards (shared control-file
-    allocation with cross-process locking, same as the legacy executor) -
+    Boards are acquired through the suite's shared ADB control-file lock,
     never picked ad hoc. Control file defaults to
     <this file's dir>/board_control.json; override with TORQ_BOARDS_CONTROL.
 
 Environment variables:
     TORQ_DUT_SERIAL          pin this specific board through the pool lock
-                             (standalone fallback without torq.utils.boards)
     TORQ_DUT_REMOTE_ROOT     repo root on the DUT (default: /home/torq-examples)
     TORQ_DUT_RUNTIME_WHEEL   host path to the aarch64 torq-runtime wheel (required)
     TORQ_DUT_RUNTIME_WHEEL_SHA256  SHA-256 of the source runtime wheel
@@ -53,27 +51,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 if __package__:
+    from .board_control import AdbBoardControl, BoardControlError
     from .generate_test_summary import parse_run_metrics
 else:
+    from board_control import AdbBoardControl, BoardControlError
     from generate_test_summary import parse_run_metrics
-
-# Board control: borrow torq.utils.boards (same as the legacy demo_executor)
-# so boards are allocated/locked through the shared control file, not picked
-# ad hoc. The bundled suite `torq/` package is importable when this file
-# lives in the suite directory; otherwise fall back to an installed torq
-# package. create_boards_control stays None when neither is available
-# (standalone debug can then pin a serial via TORQ_DUT_SERIAL).
-create_boards_control = None
-try:
-    from torq.utils.boards import create_boards_control
-except ImportError:
-    _bundled_parent = str(Path(__file__).resolve().parent)
-    if _bundled_parent not in sys.path:
-        sys.path.insert(0, _bundled_parent)
-    try:
-        from torq.utils.boards import create_boards_control
-    except ImportError:
-        create_boards_control = None
 
 from torq.lab.pipeline.remote import ADBCommandRunner, RemoteCommandError
 
@@ -303,6 +285,7 @@ class DutDeployRunner:
             "TORQ_BOARDS_CONTROL",
             str(Path(__file__).resolve().parent / "board_control.json"),
         )
+        self.board_control = AdbBoardControl(self.board_control_file)
         self.serial = ""
         self._board_context = None
         self._wav_cache: dict[str, Path] = {}
@@ -393,7 +376,7 @@ class DutDeployRunner:
         return version
 
     def acquire_board(self) -> None:
-        """Acquire and lock one DUT board via torq.utils.boards.
+        """Acquire and lock one DUT board through the suite's shared pool.
 
         Mirrors the legacy demo_executor._build_target: the board comes from
         the shared control-file allocation (cross-process locking), so this
@@ -404,26 +387,15 @@ class DutDeployRunner:
         if self.serial:
             return
         pin = os.getenv("TORQ_DUT_SERIAL", "").strip()
-        if create_boards_control is None:
-            if pin:
-                print(
-                    "[dut_deploy] torq.utils.boards unavailable - using direct "
-                    f"serial {pin} (standalone debug only; no pool lock)"
-                )
-                self.serial = pin
-                return
-            raise DutDeployError(
-                "torq.utils.boards is unavailable and TORQ_DUT_SERIAL is not set. "
-                "Run from the suite layout (bundled torq package) or set "
-                "TORQ_DUT_SERIAL for standalone debugging."
-            )
         print(
-            f"[dut_deploy] acquiring DUT board via torq.utils.boards "
+            f"[dut_deploy] acquiring DUT board via suite board pool "
             f"(control file: {self.board_control_file}, pin: {pin or 'any free board'})"
         )
-        control = create_boards_control(self.board_control_file, backend="adb")
-        ctx = control.board(address=pin) if pin else control.board()
-        _board_user, serial, _private_key = ctx.__enter__()
+        ctx = self.board_control.board(address=pin or None)
+        try:
+            _board_user, serial, _private_key = ctx.__enter__()
+        except BoardControlError as exc:
+            raise DutDeployError(f"Unable to acquire DUT board: {exc}") from exc
         self._board_context = ctx
         self.serial = serial
         print(f"[dut_deploy] acquired and locked DUT board: serial={serial}")
@@ -1377,7 +1349,7 @@ def _standalone_main(argv: list[str]) -> int:
     except DutDeployError as exc:
         print(f"FATAL: {exc}")
         return 1
-    print(f"   serial   : {runner.serial}  (via torq.utils.boards)")
+    print(f"   serial   : {runner.serial}  (via suite board pool)")
 
     failed = False
     deploy_phases = (

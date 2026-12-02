@@ -4,20 +4,22 @@ Host-driven test suite for the torq-examples demo validation flow.
 
 ## Architecture (reconstruction, branch `newHostMethod`)
 
-Preflight and two stages, all orchestrated from the CI host:
+The CI workflow orchestrates DUT preparation on the runner and runs the pytest
+suite in a Docker container:
 
-0. **DUT preflight** (`conftest.py`, session-scoped `dut_ready`) — power-cycles
-   the DUT and checks ADB before any host container or model preparation.
+0. **DUT preflight** (`dut_power_cycle.py`) — the workflow power-cycles the DUT
+   and checks ADB on the runner before starting the test container.
    It waits 15 seconds before polling ADB every 5 seconds for up to another
-   30 seconds. Failure blocks both host preparation and DUT deployment and
-   requests manual environment checks. This runs once per pytest session,
-   including when selecting only host or only DUT pipeline tests; helper
-   unit tests do not trigger it. The fixed Netbooter sequence is in
-   `dut_power_cycle.py`.
+   30 seconds. The session-scoped `dut_ready` fixture then verifies that the
+   prepared DUT is still visible to the container's ADB client. When pytest is
+   run directly on a host without the workflow marker, the fixture retains the
+   original host-side power-cycle behavior.
 1. **Host-side model preparation** (`host_converter.py`) — runs
-   `setup_demos.py` (or per-model `setup_demo.py` for multi-model demos) inside a Docker container
-   (`conversion/Dockerfile`, ubuntu 24.04 base) to provide an isolated,
-   consistent Python environment for model downloads and validation.
+   `setup_demos.py` (or per-model `setup_demo.py` for multi-model demos) inside
+   the pytest container (Ubuntu 24.04) to provide an isolated, consistent
+   Python environment for model downloads and validation. The image also
+   installs the upstream host compiler wheel used by `torq.lab`. In this mode,
+   the runner reuses the current container instead of starting nested Docker.
    Model artifacts land in `<examples checkout>/models/`.
 2. **DUT deploy + inference + profiling** (`test_dut_deploy.py` and
    `dut_deploy.py`) — after the shared preflight and host preparation,
@@ -43,6 +45,30 @@ The reported Torq Runtime Version is collected from the DUT after the test
 wheel is successfully installed, not from the previously installed runtime.
 Failure to collect or save this information fails the runtime installation stage.
 
+The host image gets its `torq.lab` package from the upstream
+`host-compiler-wheel` workflow artifact in dev mode. Release mode downloads the
+host compiler wheel, DUT runtime wheel, and `astra-release.tar.gz` from the
+public release assets for the selected `rel` tag, and does not require
+`source_run_id`. For example, `rel=v2.3.0` downloads from
+[its GitHub release assets](https://github.com/synaptics-torq/torq-compiler/releases/tag/v2.3.0).
+Dev mode requires
+`source_run_id` and downloads the host compiler and DUT runtime wheels from
+that same upstream run. The wheel must be built from [torq-compiler-dev commit
+`b5b73b49d65d7d9b73db534e190486909e0f7bc5`](https://github.com/synaptics-torq/torq-compiler-dev/commit/b5b73b49d65d7d9b73db534e190486909e0f7bc5)
+or a descendant. Earlier source revisions do not provide the ADB support
+required by this suite. The workflow accepts one non-empty CPython 3.12,
+Linux x86_64 `manylinux_2_39` wheel and stages it in `host-wheel/` before
+building the image.
+
+The workflow keeps model caches outside the checkout at
+`$HOME/.cache/torq-examples/<TORQ_MODEL_VERSION>/models/` and mounts the selected
+directory at the test checkout's `models/` path. Checkout and report cleanup
+do not remove this cache. The examples' normal revision/manifest checks still
+decide which files to reuse or refresh. An exclusive host `flock` on
+`<version>/cache.lock` covers the entire test container; normal exit or
+cancellation cleans up the container before releasing the lock. Other tools
+sharing this cache must use the same lock. Cache pruning is not automatic.
+
 ## Test entries
 
 - `test_host_conversion.py` — container environment + per-demo host setup.
@@ -52,6 +78,12 @@ Failure to collect or save this information fails the runtime installation stage
   preparation of another model in the same demo. Single-model demos keep
   using `setup_demos.py`. Each case checks that its model directory exists
   and is non-empty; setup errors are printed immediately.
+  Setup uses the actual checkout path in the pytest container, or `/examples`
+  in a dedicated container, and stops on directory or dependency failures.
+  Per-model logs and console summaries include separate `dependencies` and
+  `model_setup` timings and exit codes. `model_setup` covers the full setup
+  command, including model downloads, not just network transfer. Dependency
+  recovery retains both attempts in the log.
 - `test_dut_deploy.py` — `test_dut_deploy` (deploy, one case) +
   `test_dut_infer[demo]` + `test_dut_profile[demo]` (12 demos each;
   demos without an inference command builder are skipped with a reason,
@@ -64,6 +96,7 @@ Failure to collect or save this information fails the runtime installation stage
 - `demo_registry.py`: AST discovery of demos/models from `setup_demos.py`
   (never executed; also the authoritative source for app dirs and model
   repo IDs — `dut_deploy.py` prefers it over its built-in spec table)
+- `board_control.py`: suite-local ADB device discovery and shared file locking
 - `conftest.py`: repository-local pytest plugin (artifact cleanup, console
   tee, JUnit + combined HTML generation, failure semantics)
 - `generate_test_summary.py`: merges JUnit results with structured
@@ -76,8 +109,8 @@ Failure to collect or save this information fails the runtime installation stage
 
 ### Structured ADB command results
 
-The bundled `torq.lab.pipeline.remote.ADBCommandRunner` provides
-`run_cmd_result(command, timeout=...)`, returning a
+The upstream compiler package's `torq.lab.pipeline.remote.ADBCommandRunner`
+provides `run_cmd_result(command, timeout=...)`, returning a
 `subprocess.CompletedProcess[str]` with `returncode`, `stdout`, and `stderr`.
 Unlike `run_cmd()`, it captures stdout/stderr separately and returns non-zero
 ADB/shell exit codes instead of raising for them. Timeouts and process-launch
@@ -132,13 +165,16 @@ previous report artifacts at the configured output locations. Never point
 
 On the host:
 
-- Python 3.12 with pip and venv; install `pytest` and `requests` into the host
-  environment. `requests` is imported by the bundled board-control module.
+- Python 3.12 with pip and venv for firmware preparation and host-side DUT
+  preflight.
 - Working Docker CLI and daemon, with permission for the current user to build
-  and run containers. The suite builds its Ubuntu 24.04 / Python 3.12 image
-  automatically and installs the examples/demo dependencies inside it.
+  and run containers. The GitHub workflow builds the Ubuntu 24.04 / Python 3.12
+  image, installs the downloaded host compiler wheel, and starts the test
+  container with host networking.
 - `bash`, `tar`, `adb`, and the lab `netbooter` command available. Git is needed
-  to obtain/update the source checkouts.
+  to obtain/update the source checkouts. ADB and Netbooter are used for the
+  host-side preflight; the test container uses its ADB client to contact the
+  host ADB server.
 - Network access from the host/container to the Docker image registry, Ubuntu
   package repositories, Python package index, and Hugging Face. Configure
   corporate proxy and CA trust if required. The container mounts the host CA
@@ -163,10 +199,40 @@ On the DUT:
   match the DUT's aarch64 architecture and Python ABI, not the host's.
   The runtime and downloaded models must also use compatible VMFB formats.
 
-No compiler wheel is needed on the host: both modes download pre-compiled
-models. Plain pytest does **not** download the runtime wheel or KO, resolve
-release artifacts, or perform the workflow's firmware burn stage. Obtain the
+Both modes use pre-compiled models, but the test image still requires the host
+compiler wheel for its `torq.lab` ADB APIs. Plain pytest does **not** download
+the host compiler wheel, runtime wheel, or KO, resolve release artifacts, or
+perform the workflow's firmware burn stage. For manual runs, download the
+compatible host compiler wheel from the release assets or the
+`host-compiler-wheel` artifact, place exactly one wheel in
+`TorqExamplesTest/host-wheel/`, and set `TORQ_HOST_COMPILER_WHEEL` to its
+absolute path before running pytest. In dev mode, the runtime and host
+compiler artifacts must come from the same `source_run_id`. Obtain the
 artifacts and prepare compatible DUT firmware before starting.
+
+The suite no longer vendors a `torq/` source directory. It keeps ADB device
+allocation and locking in `board_control.py`; remote ADB/SSH commands still
+come from `torq.lab.pipeline.remote` in the upstream compiler package. When
+pytest is run directly on the host, make that package importable by installing
+it or setting `PYTHONPATH` to the compiler checkout's `python/` directory. The
+workflow's host preflight uses that source directory, while the test container
+imports `torq.lab` from the compiler wheel installed in its image. Tests for
+`torq.testing.remote_testing` are skipped when that in-tree-only module is not
+available in the installed wheel.
+
+#### CI container execution
+
+The workflow keeps board power control on the runner: it runs
+`dut_power_cycle.py` before starting Docker, then launches pytest with
+`--network host`. This lets the container reach the runner's ADB server at
+`127.0.0.1:5037` without exposing or mounting the host's lab environment
+configuration. The suite fixture checks ADB connectivity inside the container
+but does not invoke Netbooter there. Model preparation reuses this same
+container, so the test container does not need the Docker socket.
+
+Direct manual pytest on the Linux host remains supported. In that mode the
+suite performs its own host-side DUT preflight and starts a separate model
+preparation container.
 
 #### Current lab configuration
 
@@ -214,20 +280,24 @@ bench separately because the preflight power cycle occurs before board locking.
 | --- | --- | --- |
 | `TORQ_TEST_MODE` | Recommended; default `release` | `release` or `dev` model policy. |
 | `TORQ_MODEL_VERSION` | Required in `dev`; recommended in `release` | HF revision such as `v2.3.0`; `main` is also supported in dev. Release mode without a pin uses the examples `VERSION`. |
+| `TORQ_HOST_COMPILER_WHEEL` | Required | Absolute host path to the compatible `torq_compiler` wheel staged in `host-wheel/`. |
 | `TORQ_DUT_RUNTIME_WHEEL` | Required | Absolute host path to the aarch64 runtime wheel. |
 | `TORQ_DUT_KO` | Required and non-empty | Absolute host path to `syna_npu.ko`, or `on_board_default` to retain the already-loaded module. |
 | `TORQ_DUT_SERIAL` | Recommended: `sl2619npu01` | Pin the board through the shared ADB lock; the full pytest flow requires this fixed serial. |
 | `TORQ_DUT_REMOTE_ROOT` | Optional: `/home/torq-examples` | Dedicated DUT workspace; deleted and rebuilt during deployment. |
 | `TORQ_BOARDS_CONTROL` | Optional: `board_control.json` beside `dut_deploy.py` | Shared board-lock file; use the same absolute path across runs/users of the bench. |
-| `TORQ_HOST_IMAGE` | Optional: `torq-examples-host-setup:local` | Tag for the automatically rebuilt Docker image. |
+| `TORQ_HOST_IMAGE` | Optional: `torq-examples-host:local` | Tag for the Docker image built by the workflow. |
 | `HF_TOKEN` | When needed | Token for gated/private model access; do not commit it. |
 | `HF_ENDPOINT` | Optional | Alternative Hugging Face endpoint. |
-| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (or lowercase forms) | Network-dependent | Forwarded to the host-setup container; exclude lab endpoints from proxying where appropriate. |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (or lowercase forms) | Network-dependent | Forwarded to the test container; exclude lab endpoints from proxying where appropriate. |
 | `PYTEST_DISABLE_PLUGIN_AUTOLOAD` | Recommended: `1` | Prevent unrelated installed pytest plugins from affecting the run. |
+| `TORQ_DUT_POWER_CYCLE_HOST_PREPARED` | Workflow-only: `1` inside the test container | Confirms the workflow already power-cycled and checked the DUT on the host. |
+| `TORQ_HOST_SETUP_IN_CONTAINER` | Workflow-only: `1` inside the test container | Reuses the pytest container for model preparation instead of starting nested Docker. |
 
 GitHub workflow inputs such as `rel`, `source_run_id`, `examples_ref`, and
-`suite_branch` are not pytest inputs. For a manual run, choose the source
-checkouts and set model/artifact paths explicitly.
+`suite_branch` are not pytest inputs. `source_run_id` is required only in dev
+mode; release mode gets its public artifacts from `rel`. For standalone
+pytest, choose the source checkouts and set model/artifact paths explicitly.
 
 #### Example: manual release run
 
@@ -264,6 +334,7 @@ python -m pip install pytest requests
 
 export TORQ_TEST_MODE=release
 export TORQ_MODEL_VERSION=v2.3.0
+export TORQ_HOST_COMPILER_WHEEL=/absolute/path/to/host-wheel/torq_compiler.whl
 export TORQ_DUT_RUNTIME_WHEEL=/absolute/path/to/runtime.whl
 export TORQ_DUT_KO=/absolute/path/to/syna_npu.ko
 # Alternatively, keep the loaded board module:
@@ -271,6 +342,8 @@ export TORQ_DUT_KO=/absolute/path/to/syna_npu.ko
 
 export TORQ_DUT_SERIAL=sl2619npu01
 export TORQ_DUT_REMOTE_ROOT=/home/torq-examples
+# Needed when torq-compiler is not installed in this environment:
+export PYTHONPATH=/path/to/torq-compiler-dev/python
 # For multiple host users, use an agreed shared writable directory instead.
 mkdir -p "$HOME/.cache/torq-examples-test"
 export TORQ_BOARDS_CONTROL="$HOME/.cache/torq-examples-test/board_control.json"
@@ -280,6 +353,7 @@ python --version
 docker version
 command -v bash tar adb netbooter
 adb devices
+test -f "$TORQ_HOST_COMPILER_WHEEL"
 test -f "$TORQ_DUT_RUNTIME_WHEEL"
 if [ "$TORQ_DUT_KO" != on_board_default ]; then
     test -f "$TORQ_DUT_KO"
@@ -377,8 +451,9 @@ reports: uploads read only this run's result directory.
 
 The workflow clears inherited artifact/version paths, Python path overrides,
 pytest options/extra plugins, and disables third-party pytest plugin autoload.
-It rebuilds the host image from the checked-out Dockerfile and pins the DUT
-serial/workspace.
+It performs DUT power control on the runner, rebuilds the test image from the
+checked-out Dockerfile, and runs pytest in a host-network container with the
+DUT serial/workspace pinned.
 Proxy/CA/HF credentials, board/INI configuration, and the shared TFTP
 firmware cache are preserved. Inherited `IMAGE_LOCAL` overrides are cleared
 so firmware selection uses the configured TFTP root and target build/profile.
