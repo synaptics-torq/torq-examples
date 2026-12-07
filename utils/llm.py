@@ -247,6 +247,7 @@ class DecoderOnlyLLMRunner(ABC):
         "_start_time_ns",
         "_prefill_model",
         "_prefill_size",
+        "_batch_prefill_sizes",
         "_prefill_emb_buf",
         "_prefill_id_buf",
     )
@@ -273,6 +274,17 @@ class DecoderOnlyLLMRunner(ABC):
         self._logger = logging.getLogger(self.__class__.__name__)
         self._debug_logging = self._logger.isEnabledFor(logging.DEBUG)
 
+        config_file = Path(model_path).parent / "config.json"
+        metadata = json.loads(config_file.read_text()) if config_file.exists() else {}
+        sizes = metadata.get("batch_prefill_sizes") or ()
+        if sizes and (not isinstance(sizes, list) or any(type(n) is not int or n < 1 for n in sizes) or len(set(sizes)) != len(sizes) or 1 not in sizes):
+            raise ValueError("batch_prefill_sizes must contain distinct positive sizes including 1")
+        self._batch_prefill_sizes = tuple(sorted(sizes))
+        if self._batch_prefill_sizes and prefill_model_path is not None:
+            raise ValueError("a symbolic decoder uses one function; do not provide a companion prefill model")
+        if self._batch_prefill_sizes and disable_prefill:
+            self._batch_prefill_sizes = (1,)
+
         lm_head_path = resolve_lm_head_path(
             model_path,
             lm_head_path,
@@ -282,7 +294,7 @@ class DecoderOnlyLLMRunner(ABC):
         prefill_path = resolve_prefill_model_path(
             model_path,
             prefill_model_path,
-            disable_prefill=disable_prefill,
+            disable_prefill=disable_prefill or bool(self._batch_prefill_sizes),
             logger=self._logger,
         )
         self._model = ManagedSelfAttnCacheRunner(
@@ -529,7 +541,7 @@ class DecoderOnlyLLMRunner(ABC):
             self._id_buf = None
         else:
             self._emb_buf = None
-            self._id_buf = np.zeros(token_info.shape, dtype=np.dtype(token_info.dtype))
+            self._id_buf = np.zeros([1, 1, *token_info.shape[2:]], dtype=np.dtype(token_info.dtype))
         self._extra_step_inputs = self._build_extra_step_inputs(in_info[2:n_user])
 
     def _build_extra_step_inputs(self, infos) -> list[np.ndarray]:
@@ -657,7 +669,14 @@ class DecoderOnlyLLMRunner(ABC):
         if sample_next and not compute_logits:
             raise ValueError("sample_next=True requires compute_logits=True")
 
-        if len(tokens) == 1:
+        if self._batch_prefill_sizes:
+            if len(tokens) not in self._batch_prefill_sizes:
+                raise ValueError(f"unsupported token count {len(tokens)}; compiled sizes are {self._batch_prefill_sizes}")
+            if self._token_embeddings is not None:
+                first = np.asarray(self._token_embeddings[tokens], dtype=self._emb_buf.dtype)[None, ...]
+            else:
+                first = np.asarray([tokens], dtype=self._id_buf.dtype)
+        elif len(tokens) == 1:
             if self._emb_buf is not None:
                 self._emb_buf[0, 0, :] = self._token_embeddings[tokens[0]]
                 first = self._emb_buf
@@ -887,6 +906,20 @@ class DecoderOnlyLLMRunner(ABC):
             # Nothing to feed: return without consuming a cache slot
             return 0, start
         pos = start
+        if self._batch_prefill_sizes:
+            if start < 0 or start + len(tokens) > self._max_seq_len:
+                raise ValueError("prompt exceeds decoder context capacity")
+            consumed, tok = 0, 0
+            while consumed < len(tokens):
+                _raise_if_stopped(should_stop)
+                chunk = max(n for n in self._batch_prefill_sizes if n <= len(tokens) - consumed)
+                final = consumed + chunk == len(tokens)
+                tok = self._llm_tokens_step(self._model, tokens[consumed:consumed + chunk], pos,
+                    compute_logits=final and produce_next_token, sample_next=final and produce_next_token)
+                consumed += chunk
+                pos += chunk
+                _raise_if_stopped(should_stop)
+            return tok, pos
         if self._prefill_model is not None and len(tokens) >= self._prefill_size:
             chunk = self._prefill_size
             full_chunks = len(tokens) // chunk

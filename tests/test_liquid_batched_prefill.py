@@ -120,6 +120,7 @@ def _split_model(body):
 
 def _liquid():
     runner = LiquidStatic.__new__(LiquidStatic)
+    runner._batch_prefill_sizes = ()
     runner._logger = logging.getLogger("test_liquid_prefill")
     runner._cache_tokens = []
     return runner
@@ -184,6 +185,7 @@ class TestStepBuffers:
         runner._token_embeddings = np.zeros((64, HIDDEN), dtype=F32)
         runner._init_step_buffers()
         runner._prefill_model = None
+        runner._batch_prefill_sizes = ()
         runner._prefill_size = None
         runner._prefill_emb_buf = None
         runner._prefill_id_buf = None
@@ -379,6 +381,7 @@ class RecordingPrefill(LiquidStatic):
         self.calls = []
         # _prefill() branches on these.
         self._prefill_model = None
+        self._batch_prefill_sizes = ()
         self._prefill_size = None
 
     def _llm_tokens_step(self, model, tokens, seq_pos, **kwargs):
@@ -396,6 +399,7 @@ class TestChunkedPrefillOrchestration:
         runner._warmup_len = 0
         runner._prefill_size = prefill_size
         runner._prefill_model = object()
+        runner._batch_prefill_sizes = ()
         return runner
 
     def test_full_chunks_plus_remainder(self):

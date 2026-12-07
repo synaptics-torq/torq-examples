@@ -35,7 +35,7 @@ def cache_rows_axes(out_shapes, cache_shapes) -> tuple[list[int | None], int | N
     from KV tensors in rank or at least one non-row dimension.
     """
     axes = [
-        next((a for a, (o, c) in enumerate(zip(out, cache)) if o < c), None)
+        next((a for a, (o, c) in enumerate(zip(out, cache)) if o is None or isinstance(o, str) or o < c), None)
         for out, cache in zip(out_shapes, cache_shapes)
     ]
     kv = [tuple(cache) for axis, cache in zip(axes, cache_shapes) if axis is not None]
@@ -99,7 +99,7 @@ class ReadOnlyKVCache(CacheBase):
         Ring:   [1, 511, 2*H, D]  -> [1, T, 2*H, D]   slot = (position + j) % 511
 
     Both modes use the same copies; the attention graph must use the same slot
-    order. Chunk size T may equal ring capacity but cannot exceed it.
+    order. Chunks larger than a ring retain their final capacity rows.
     """
 
     __slots__ = ("rows_axis", "ring", "capacity")
@@ -121,7 +121,7 @@ class ReadOnlyKVCache(CacheBase):
         expected[axis] = n
         if tuple(shape) != tuple(expected):
             raise ValueError("KV cache output non-row dimensions do not match cache")
-        if position < 0 or not 0 < n <= self.capacity or (not self.ring and position + n > self.capacity):
+        if position < 0 or (n <= 0 or (not self.ring and n > self.capacity)) or (not self.ring and position + n > self.capacity):
             raise ValueError(f"KV cache write exceeds capacity: {n} new rows, capacity {self.capacity}, position {position}")
 
     def update(self, out: DeviceArray, position: int, cb: HalCommandBuffer | None) -> None:
@@ -143,13 +143,15 @@ class ReadOnlyKVCache(CacheBase):
         preserve all trailing dimensions. The runner submits the command buffer.
         """
         axis, length = self.rows_axis, self.capacity
-        n = out.shape[axis]
-        offset = position % length if self.ring else position
+        source_rows = out.shape[axis]
+        skipped = max(0, source_rows - length) if self.ring else 0
+        n = source_rows - skipped
+        offset = (position + skipped) % length if self.ring else position
         first = min(n, length - offset)
         cache = self.tensor
         inner = int(np.prod(cache.shape[axis + 1:])) * np.dtype(cache.dtype).itemsize
         src, dst = out._buffer_view.get_buffer(), cache._buffer_view.get_buffer()
         for b in range(int(np.prod(cache.shape[:axis]))):
-            cb.copy(src, dst, b * n * inner, (b * length + offset) * inner, first * inner)
+            cb.copy(src, dst, (b * source_rows + skipped) * inner, (b * length + offset) * inner, first * inner)
             if first < n:
-                cb.copy(src, dst, (b * n + first) * inner, b * length * inner, (n - first) * inner)
+                cb.copy(src, dst, (b * source_rows + skipped + first) * inner, b * length * inner, (n - first) * inner)

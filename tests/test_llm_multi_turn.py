@@ -122,6 +122,7 @@ def _runner(cls=Gemma3Static, instruct=False, batched=False, cap=None, capacity=
     runner._cache_tokens = runner._model.tokens[:runner._warmup_len].tolist()
     runner._reset_cache_state = [runner._model._kv_cache[0].to_host().copy()] if instruct else []
     runner._prefill_model = runner._model if batched else None
+    runner._batch_prefill_sizes = ()
     runner._prefill_size = 2 if batched else None
     runner._prefill_emb_buf = runner._emb_buf = None
     runner._prefill_id_buf = np.zeros((1, 2), dtype=np.int64)
@@ -267,6 +268,7 @@ def test_default_window_recomputes_key_positions_across_turns(cls, batched, inst
     runner._model._kv_cache[0].to_host()[0, 0, :runner._warmup_len, 1] = np.arange(runner._warmup_len)
     runner._reset_cache_state = [runner._model._kv_cache[0].to_host().copy()]
     runner._prefill_model = runner._model if batched else None
+    runner._batch_prefill_sizes = ()
     runner._cache_keep_n = 2
     for _ in range(4):
         assert runner.run("next") == "20 21 99"

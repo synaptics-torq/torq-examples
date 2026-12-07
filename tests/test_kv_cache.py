@@ -127,7 +127,7 @@ def test_row_copy_contents(runtime, axis, dtype, count, position, ring_rows):
     assert len(runtime.submitted) == 1
 
 
-@pytest.mark.parametrize("index,count,position", [(0, 4, 0), (1, 2, 7), (0, 1, -1)])
+@pytest.mark.parametrize("index,count,position", [(1, 9, 0), (1, 2, 7), (0, 1, -1)])
 def test_invalid_update_leaves_every_cache_unchanged(runtime, index, count, position):
     shapes = [(1, 7, 3), (1, 3, 2, 4), (1, 8, 2, 4)]
     outputs = [shapes[0], (1, 1, 2, 4), (1, 1, 2, 4)]
@@ -197,7 +197,7 @@ def test_sharing_rejects_incompatible_caches_without_changing_owner(runtime, mis
     elif mismatch == "ring":
         mine._caches[0].ring = False
     else:
-        mine = runtime.make(shapes, [(1, 4, 2, 4)] * 2)
+        mine = runtime.make(shapes, [(1, 9, 2, 4)] * 2)
     original = mine._caches
     with pytest.raises(ValueError, match="Cannot share KV cache"):
         mine.share_kv_cache(owner)
@@ -233,3 +233,14 @@ def test_restore_allocation_failure_keeps_all_shared_tensors(runtime, monkeypatc
     with pytest.raises(RuntimeError, match="allocation failed"):
         runner.restore_kv_state([np.ones(shape, np.float32) for shape in shapes])
     assert all(cache.tensor is old for cache, old in zip(runner._caches, original))
+
+
+def test_symbolic_rows_and_chunks_larger_than_ring(runtime):
+    runner = runtime.make([(1, 3, 2, 4), (1, 16, 2, 4)], [(1, None, 2, 4)] * 2)
+    values = np.arange(8 * 2 * 4, dtype=np.float32).reshape(1, 8, 2, 4)
+    runner._update_caches([runtime.array(values), runtime.array(values)], 2)
+    expected = np.zeros((1, 3, 2, 4), np.float32)
+    for j in range(8):
+        expected[:, (2 + j) % 3] = values[:, j]
+    np.testing.assert_array_equal(runner._caches[0].tensor.data, expected)
+    np.testing.assert_array_equal(runner._caches[1].tensor.data[:, 2:10], values)
