@@ -17,6 +17,7 @@ class RecordingGemma(Gemma3Static):
         self.calls = []
         # _prefill() branches on these; RecordingGemma skips __init__.()
         self._prefill_model = None
+        self._batch_prefill_sizes = ()
         self._prefill_size = None
 
     def llm_step(
@@ -138,6 +139,7 @@ class TestGemmaPrefillLMHeadSkip:
 
     def test_llm_step_uses_skip_lm_head_when_logits_are_disabled(self):
         runner = Gemma3Static.__new__(Gemma3Static)
+        runner._batch_prefill_sizes = ()
         runner._cache_tokens = []
         model = SplitLMHeadRunner.__new__(SplitLMHeadRunner)
         body = FakeBody()
@@ -159,6 +161,7 @@ class TestGemmaPrefillLMHeadSkip:
 
     def test_llm_step_can_compute_logits_without_sampling(self):
         runner = Gemma3Static.__new__(Gemma3Static)
+        runner._batch_prefill_sizes = ()
         runner._cache_tokens = []
         model = SplitLMHeadRunner.__new__(SplitLMHeadRunner)
         body = FakeBody()

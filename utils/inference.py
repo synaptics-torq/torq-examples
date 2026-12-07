@@ -160,7 +160,7 @@ class ManagedSelfAttnCacheRunner(BaseManagedCacheRunner):
 
     Decode uses T=1; batched prefill uses T>1. Ring capacity W-1 comes from the
     input shape, not config. Exported attention masks must use the same modulo
-    slot order. A chunk may fill a ring but must fit every KV cache. Other
+    slot order. Chunks larger than a ring retain their final capacity rows. Other
     full-size states, such as conv states, replace their inputs. See
     ``utils.inference_cache`` for the shape-based classification.
 
@@ -306,8 +306,12 @@ class ManagedSelfAttnCacheRunner(BaseManagedCacheRunner):
                 and (mine.rows_axis != theirs.rows_axis or mine.ring != theirs.ring)
             ):
                 raise ValueError("Cannot share KV cache: update policy mismatch")
+            shape = self.outputs_info[self._cache_start_idx + i].shape
             try:
-                theirs.validate_output(self.outputs_info[self._cache_start_idx + i].shape)
+                theirs.validate_output(shape)
+                # Static companions were not built to mask a window inside a chunk.
+                if isinstance(theirs, ReadOnlyKVCache) and theirs.ring and shape[theirs.rows_axis] > theirs.capacity:
+                    raise ValueError(f"{shape[theirs.rows_axis]} new rows, capacity {theirs.capacity}")
             except ValueError as exc:
                 raise ValueError(f"Cannot share KV cache: output {i}: {exc}") from exc
         self._caches = owner._caches

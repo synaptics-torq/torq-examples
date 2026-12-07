@@ -288,6 +288,7 @@ def _tools_runner(script: dict[int, int], capacity: int = 64, tokenizer: TextTok
     runner._pos_buf = np.zeros((1, 1), dtype=np.int64)
     runner._extra_step_inputs = []
     runner._prefill_model = None
+    runner._batch_prefill_sizes = ()
     runner._prefill_size = None
     runner._pending_token = None
     runner._cache_tokens = []
