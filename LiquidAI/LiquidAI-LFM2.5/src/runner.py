@@ -65,11 +65,8 @@ class LiquidStatic(DecoderOnlyLLMRunner):
     ):
         self._instruct_model = instruct_model
         self._sys_prompt = (sys_prompt or DEFAULT_SYS_PROMPT) if instruct_model else None
-        # LFM2.5's caches are a mix of rank-4 KV windows and rank-3 conv states.
-        # The shared sliding-window shift (shift_kv) slices a KV seq axis and is
-        # not safe for the conv caches, so it stays off: generation stops at the
-        # 256-token KV limit. cache_keep_n is accepted for CLI compatibility but
-        # not applied (matches the pre-refactor behaviour).
+        # Preserve LFM2.5's existing generation limit at the compiled KV window.
+        # cache_keep_n is accepted for CLI compatibility but not applied.
         super().__init__(
             model_path,
             max_seq_len=max_seq_len,

@@ -413,7 +413,7 @@ def test_managed_cache_runner_writes_new_rows_at_the_step_position(monkeypatch):
     for pos in range(3):
         runner._infer([np.zeros((1, 1)), np.array([[pos]])])
 
-    time_major, head_major, state = (c.a for c in runner._kv_cache)
+    time_major, head_major, state = (c.tensor.a for c in runner._caches)
     np.testing.assert_array_equal(time_major[0, :, 0, 0], [1, 2, 3, 0])
     np.testing.assert_array_equal(head_major[0, 1, :, 2], [1, 2, 3, 0])
     np.testing.assert_array_equal(state, np.full((1, 5), 3))
