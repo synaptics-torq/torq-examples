@@ -403,11 +403,7 @@ class Decoder:
     def _setup_prefill(self, prefill: Model) -> None:
         """Wire up the fixed-size batched prefill model for prompt chunks."""
         prefill_size = _query_prefill_size(prefill)
-        if self._cache.seq_len is not None and prefill_size > self._cache.seq_len:
-            raise ValueError(
-                f"Batched prefill size {prefill_size} from '{prefill.path}' "
-                f"exceeds the model max sequence length {self._cache.seq_len}."
-            )
+        self._cache.validate_prefill_size(prefill_size, prefill.path)
         # The prefill model has the same per-layer cache layout as the
         # decode model; both run against the shared on-device buffers.
         self._prefill_layout = self._cache.attach(prefill)

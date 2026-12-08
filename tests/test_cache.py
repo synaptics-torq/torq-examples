@@ -322,3 +322,98 @@ def test_seq_len_from_rows_cache_and_from_rank4_cache():
         [info([1]), info([1, 4, 3])],
     )
     assert KVCache(conv_model).seq_len is None
+
+
+@pytest.mark.parametrize("axis", [1, 2])
+@pytest.mark.parametrize("dtype", [np.float16, np.float32])
+def test_full_ring_prefill_wraps_and_preserves_full_states(monkeypatch, axis, dtype):
+    monkeypatch.setattr(cache_module, "HalCommandBuffer", _CommandBuffer)
+    # Global and sliding KV have matching non-row dimensions. The rank-4
+    # state differs in a non-row dimension and is replaced like the conv state.
+    def shape(rows, width=4):
+        return (1, rows, 2, width) if axis == 1 else (1, 2, rows, width)
+
+    states = [info((1, 7, 3), dtype), info(shape(5, width=3), dtype)]
+    shared_inputs = [info((1, 1), I64), info(shape(3), dtype), info(shape(8), dtype), *states]
+
+    def model(chunk):
+        return _Model(
+            "body.vmfb", [info((1, chunk), I64), *shared_inputs],
+            [info((1, 1, 8)), info(shape(chunk), dtype), info(shape(chunk), dtype), *states],
+        )
+
+    decode = model(1)
+    cache = KVCache(decode)
+    assert cache.seq_len == 8
+    prefill = model(3)
+    layout = cache.attach(prefill)
+    assert layout.rows_axis == (axis, axis, None, None)
+    output = np.arange(1, np.prod(shape(3)) + 1, dtype=dtype).reshape(shape(3))
+    replacements = [_Array(np.ones(state.shape, dtype)) for state in states]
+    previous_ring, previous_global = cache.inputs[:2]
+    cache.update(layout, [None, _Array(output), _Array(output), *replacements], 2)
+    assert cache.inputs[0] is previous_ring and cache.inputs[1] is previous_global
+    np.testing.assert_array_equal(previous_ring.a, np.take(output, [1, 2, 0], axis=axis))
+    np.testing.assert_array_equal(np.take(previous_global.a, [2, 3, 4], axis=axis), output)
+    assert cache.inputs[2:] == replacements
+    assert decode.device.executes == 1
+
+
+@pytest.mark.parametrize("count,position", [(4, 0), (1, -1), (1, 8)])
+def test_invalid_cache_update_keeps_every_slot(monkeypatch, count, position):
+    monkeypatch.setattr(cache_module, "HalCommandBuffer", _CommandBuffer)
+    model = _Model(
+        "body.vmfb",
+        [info((1, 1)), info((1, 7, 3)), info((1, 3, 2, 4)), info((1, 8, 2, 4))],
+        [info((1,)), info((1, 7, 3)), info((1, 1, 2, 4)), info((1, 1, 2, 4))],
+    )
+    cache = KVCache(model)
+    layout = cache.attach(model)
+    before = cache.inputs.copy()
+    with pytest.raises(ValueError, match="KV cache write exceeds capacity"):
+        cache.update(layout, [
+            None, _Array(np.ones((1, 7, 3), F32)),
+            _Array(np.ones((1, count, 2, 4), F32)), _Array(np.ones((1, 1, 2, 4), F32)),
+        ], position)
+    assert cache.inputs == before
+    assert model.device.executes == 0
+
+
+def test_attach_rejects_full_state_prefill_for_read_only_decode():
+    decode = _Model(
+        "body.vmfb", [info((1, 1)), info((1, 8, 2, 4))],
+        [info((1,)), info((1, 1, 2, 4))],
+    )
+    prefill = _Model(
+        "prefill.vmfb", decode.inputs_info, [info((1,)), info((1, 8, 2, 4))],
+    )
+    with pytest.raises(ValueError, match="cache update layouts differ"):
+        KVCache(decode).attach(prefill)
+
+
+@pytest.mark.parametrize("problem", ["length", "shape", "dtype", "allocation"])
+def test_failed_snapshot_restore_keeps_all_cache_slots(monkeypatch, problem):
+    model = _Model("body.vmfb", [info((1, 4))] * 2, [info((1,)), info((1, 4)), info((1, 4))])
+    cache = KVCache(model)
+    before = cache.inputs.copy()
+    snapshot = cache.snapshot()
+    error = ValueError
+    if problem == "length":
+        snapshot.pop()
+    elif problem == "shape":
+        snapshot[1] = snapshot[1].reshape((4,))
+    elif problem == "dtype":
+        snapshot[1] = snapshot[1].astype(np.float16)
+    else:
+        error = MemoryError
+        allocate = model.allocate_device_array
+
+        def allocate_one(array):
+            if array is snapshot[1]:
+                raise MemoryError
+            return allocate(array)
+
+        monkeypatch.setattr(model, "allocate_device_array", allocate_one)
+    with pytest.raises(error):
+        cache.restore(snapshot)
+    assert cache.inputs == before

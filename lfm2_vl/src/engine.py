@@ -230,9 +230,9 @@ class LFM2VLEngine:
         into the current caches at seq slice [s:s+64], preserving prefix KV."""
         n_img = 64
         merged = []
-        for (shape, _dt), cur, sd in zip(self._cache_specs, self._cache.snapshot(), seed):
+        for (shape, dtype), cur, sd in zip(self._cache_specs, self._cache.snapshot(), seed):
             if len(shape) == 3:  # conv state: replaced wholesale
-                merged.append(np.ascontiguousarray(sd))
+                merged.append(np.ascontiguousarray(sd, dtype=dtype))
             else:                # KV [1, heads, seq, hd]: prefix + image
                 cur[:, :, s:s + n_img, :] = sd[:, :, 0:n_img, :]
                 merged.append(np.ascontiguousarray(cur))

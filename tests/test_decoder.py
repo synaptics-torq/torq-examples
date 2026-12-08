@@ -483,3 +483,21 @@ def test_generate_should_stop_interrupts():
     with pytest.raises(InferenceInterrupted):
         list(generate(decoder, 0, 0, next_token=_next(decoder),
                       stop=lambda token, gen: False, should_stop=lambda: True))
+
+
+@pytest.mark.parametrize("chunk, error", [(3, None), (4, "smallest KV cache"), (8, "model max sequence length")])
+def test_prefill_respects_mixed_cache_capacities(chunk, error):
+    def body(size):
+        return _Model(
+            "body.vmfb",
+            [info((1, size), I64), info((1, 1), I64), info((1, 3, 2, 4)), info((1, 8, 2, 4))],
+            [info((1, 1, VOCAB)), info((1, size, 2, 4)), info((1, size, 2, 4))],
+        )
+
+    model = body(1)
+    cache = KVCache(model)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            Decoder(model, cache, prefill=body(chunk))
+    else:
+        assert Decoder(model, cache, prefill=body(chunk)).prefill_size == chunk
