@@ -553,6 +553,7 @@ class LLM:
         self._last_infer_ns = 0
         self._time_to_first_token_ns = 0
         self._rolls = 0
+        max_new = self._max_gen_tokens if self._max_gen_tokens is not None else self._max_seq_len
         tokens = self._apply_prompt_limit(self._build_prompt_tokens(user_input))
         start_ns = time.perf_counter_ns()
         # The last predicted token goes into the cache first.
@@ -596,7 +597,8 @@ class LLM:
                 self._decoder, first, self._turn_pos,
                 next_token=self._next_token,
                 stop=self._should_stop,
-                max_new=self._max_gen_tokens,
+                max_new=max_new,
+                seq_len=self._max_seq_len,
                 on_full=lambda pos: self._on_cache_full(should_stop),
                 should_stop=should_stop,
             ):
@@ -610,8 +612,8 @@ class LLM:
                 t = time.perf_counter_ns()
                 yield chunk
                 yield_ns += time.perf_counter_ns() - t
-            if self._max_gen_tokens is not None and len(gen) >= self._max_gen_tokens:
-                self._logger.info("Max generation tokens reached (%d)", self._max_gen_tokens)
+            if len(gen) >= max_new:
+                self._logger.info("Max generation tokens reached (%d)", max_new)
         finally:
             self._n_tokens_gen = max(0, len(gen) - 1)
             self._last_infer_ns = time.perf_counter_ns() - start_ns - yield_ns

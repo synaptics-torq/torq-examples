@@ -141,8 +141,4 @@ This example is a redistribution of a model created by **Liquid AI, Inc.**,
 licensed under the **LFM Open License v1.0**.
 
 > [!NOTE]
-> When the 256-token cache fills, the sliding KV window (`--kv-cache-window N`)
-> keeps the system prompt plus the last N tokens and replays them, which
-> rebuilds the conv states too. `--no-kv-cache-window` starts a fresh
-> conversation instead.
-> An answer stops after `--max-cache-rolls N` window rolls (default: 3).
+> Generation stops when the compiled 256-token cache fills. The LFM2.5 runner accepts the shared cache-window flags for CLI compatibility and starts a fresh conversation when the next turn exceeds the cache.

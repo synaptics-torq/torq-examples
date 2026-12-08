@@ -9,6 +9,7 @@ place of the download."""
 
 import argparse
 import json
+import runpy
 import sys
 from unittest import mock
 
@@ -350,3 +351,29 @@ def test_validate_rows_errors(tmp_path, extra, error):
     recorded.write_text(json.dumps({"validation": [{"dataset": "openai/gsm8k"}]}))  # no rows
     code, _, _, _ = _run_validate_main(tmp_path, [], argv=["--rows", str(recorded), *extra])
     assert error in code
+
+
+@pytest.mark.parametrize("entry_point", ["infer", "validate"])
+@pytest.mark.parametrize("model, flags, chat", [
+    (None, [], True), ("custom.vmfb", [], False), ("custom.vmfb", ["--instruct-model"], True),
+])
+def test_gemma3_cli_uses_chat_for_default_model(tmp_path, monkeypatch, entry_point, model, flags, chat):
+    from gemma3 import setup_demo
+    from gemma3.src import runner
+
+    default_model = tmp_path / "default.vmfb"
+    monkeypatch.setattr(setup_demo, "local_gemma3_model_path", lambda: default_model)
+    monkeypatch.setattr(setup_demo, "ensure_gemma3_models", mock.Mock())
+    monkeypatch.setattr(tg, "load_items", lambda *args: ([{}], []))
+    construct = mock.Mock(side_effect=SystemExit("runner constructed"))
+    monkeypatch.setattr(runner, "Gemma3Static", construct)
+    argv = [f"{entry_point}.py", *flags]
+    if model:
+        argv += ["--model", model]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    with pytest.raises(SystemExit, match="runner constructed"):
+        runpy.run_module(f"gemma3.src.{entry_point}", run_name="__main__")
+
+    assert construct.call_args.args == (model or str(default_model),)
+    assert construct.call_args.kwargs["instruct_model"] is chat

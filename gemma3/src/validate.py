@@ -10,6 +10,7 @@ direction).
 """
 
 from gemma3.setup_demo import (
+    DEFAULT_MODEL_IS_INSTRUCT,
     download_gemma3,
     ensure_gemma3_models,
     local_gemma3_model_path,
@@ -33,4 +34,5 @@ if __name__ == "__main__":
         local_model=local_gemma3_model_path,
         ensure_models=ensure_gemma3_models,
         download=download_gemma3,
+        default_instruct_model=DEFAULT_MODEL_IS_INSTRUCT,
     )

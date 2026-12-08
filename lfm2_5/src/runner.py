@@ -26,8 +26,8 @@ class LiquidStatic(LLM):
     cache). The KV cache manager is agnostic to what each cached tensor
     represents, so the mixed caches need no special handling, and the newer
     exports' fixed all-ones ``attention_mask`` input is built from the model
-    metadata. The sliding KV window works too: rolling replays the kept
-    tokens, which rebuilds the conv states along with the KV caches.
+    metadata. Generation stops when the compiled cache is full, matching
+    the LFM2.5 demo's generation limit.
     """
 
     def __init__(
@@ -40,6 +40,8 @@ class LiquidStatic(LLM):
         sys_prompt: str | None = None,
         **kwargs,
     ):
+        # Accept cache_keep_n from the shared CLI and stop at the context limit.
+        kwargs["cache_keep_n"] = None
         super().__init__(
             model_path, runtime, template=LFM2_CHATML, chat=instruct_model,
             sys_prompt=sys_prompt or DEFAULT_SYS_PROMPT, max_seq_len=max_seq_len, **kwargs,

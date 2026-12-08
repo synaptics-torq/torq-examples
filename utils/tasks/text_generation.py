@@ -80,7 +80,9 @@ def llm_kwargs(args) -> dict:
     )
 
 
-def _resolve_and_ensure(parser, args, *, demo, local_model, ensure_models, download) -> None:
+def _resolve_and_ensure(
+    parser, args, *, demo, local_model, ensure_models, download, default_instruct_model: bool,
+) -> None:
     """Default ``args.model`` to the demo's local model, then refresh it."""
     warn_if_runtime_mismatch()
     if args.model is None:
@@ -96,6 +98,8 @@ def _resolve_and_ensure(parser, args, *, demo, local_model, ensure_models, downl
                 ),
             )
         )
+        if default_instruct_model:
+            args.instruct_model = True
     ensure_models(Path(args.model).parent, refresh=not args.no_refresh)
 
 
@@ -117,6 +121,7 @@ def infer_main(
     ensure_models: Callable,
     download: Callable | None = None,
     llm_args: dict | None = None,
+    default_instruct_model: bool = False,
     add_args: Callable[[argparse.ArgumentParser], None] | None = None,
     chat: Callable | None = None,
 ) -> None:
@@ -126,7 +131,8 @@ def infer_main(
     args, metrics)* is the interactive loop (the plain chat loop by
     default). *demo* is the setup_demos.py name used in the no-local-model
     error; *download* (optional) fetches the model on a first run without
-    one.
+    one. *default_instruct_model* enables chat when a demo selects its own
+    model and the caller omitted ``--model``.
     """
     parser = argparse.ArgumentParser(description=description)
     add_llm_inference_args(parser, **(llm_args or {}))
@@ -136,7 +142,7 @@ def infer_main(
     configure_logging(args.logging)
     _resolve_and_ensure(
         parser, args, demo=demo, local_model=local_model,
-        ensure_models=ensure_models, download=download,
+        ensure_models=ensure_models, download=download, default_instruct_model=default_instruct_model,
     )
     runtime = RuntimeConfig.from_args(args)
     with npu_clock():
@@ -476,6 +482,7 @@ def validate_main(
     ensure_models: Callable,
     download: Callable | None = None,
     llm_args: dict | None = None,
+    default_instruct_model: bool = False,
     add_args: Callable[[argparse.ArgumentParser], None] | None = None,
     loaders: dict[str, Callable[[dict], list[dict]]] | None = None,
 ) -> None:
@@ -507,7 +514,7 @@ def validate_main(
     args.truncate_prompts = False  # a truncated item is skipped, not scored
     _resolve_and_ensure(
         parser, args, demo=demo, local_model=local_model,
-        ensure_models=ensure_models, download=download,
+        ensure_models=ensure_models, download=download, default_instruct_model=default_instruct_model,
     )
     translation = args.mode != "prompts"
     items, datasets = load_items(args, TRANSLATION_DATASET if translation else validation, {**LOADERS, **(loaders or {})})

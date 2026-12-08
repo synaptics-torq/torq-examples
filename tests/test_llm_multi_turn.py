@@ -220,7 +220,7 @@ def test_large_window_keeps_generating_on_rollover(keep, tmp_path, monkeypatch, 
     # A window bigger than the remaining room is clamped, and mid-answer
     # rolls keep going until the answer completes.
     a = [CHAR_BASE + 97 + i for i in range(20)]
-    llm, _, stop = _build(Gemma3Static, tmp_path, monkeypatch, instruct=False, seq=8, keep=keep,
+    llm, _, stop = _build(Gemma3Static, tmp_path, monkeypatch, instruct=False, seq=8, keep=keep, cap=32,
                           next_fn=scripted(a + [STOP], then=STOP))
     with caplog.at_level(logging.WARNING):
         assert llm.run("q") == "".join(chr(t - CHAR_BASE) for t in a)
@@ -232,7 +232,7 @@ def test_large_window_keeps_generating_on_rollover(keep, tmp_path, monkeypatch, 
 def test_mid_answer_rolls_are_bounded(rolls, tmp_path, monkeypatch, caplog):
     # A model that never emits a stop token stops after max_cache_rolls rolls.
     x = CHAR_BASE + ord("x")
-    llm, _, _ = _build(Gemma3Static, tmp_path, monkeypatch, instruct=False, seq=8, keep=4,
+    llm, _, _ = _build(Gemma3Static, tmp_path, monkeypatch, instruct=False, seq=8, keep=4, cap=32,
                        next_fn=scripted([], then=x))
     llm._max_cache_rolls = rolls
     with caplog.at_level(logging.WARNING):
@@ -327,3 +327,24 @@ def test_teacher_forced_validation_steps(tmp_path, monkeypatch, capsys):
                       tokenizer=CharTokenizer(specials, bos_id=bos_id), config=config,
                       next_fn=scripted([], then=1), instruct_model=True, sys_prompt="S")
     run_teacher_forced(llm, [{"src": "hello", "tgt": "hola mundo", "tgt_lang": "Spanish"}])
+
+
+@pytest.mark.parametrize("cap, expected", [(None, 8), (3, 3), (12, 12)])
+def test_generation_caps_answers_that_do_not_emit_eos(tmp_path, monkeypatch, cap, expected):
+    llm, _, _ = _build(
+        Gemma3Static, tmp_path, monkeypatch, instruct=False, seq=8, keep=4, cap=cap,
+        next_fn=scripted([], then=_chars("x")[0]),
+    )
+    assert llm.run("q") == "x" * expected
+
+
+def test_lfm_stops_at_compiled_context_with_cache_window_requested(tmp_path, monkeypatch):
+    from lfm2_5.src.runner import LiquidStatic
+
+    llm, _ = make_llm(
+        tmp_path, monkeypatch, LiquidStatic, tokenizer=CharTokenizer({"<eos>": 1}),
+        config={"bos_token_id": 0, "eos_token_id": 1, "vocab_size": 4096}, seq=8,
+        next_fn=scripted([], then=_chars("x")[0]), cache_keep_n=4, max_gen_tokens=12,
+    )
+    assert llm.run("q") == "x" * 8
+    assert llm._turn_pos == 8

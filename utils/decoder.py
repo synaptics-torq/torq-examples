@@ -525,6 +525,7 @@ def generate(
     next_token: Callable[[npt.NDArray], int],
     stop: Callable[[int, list[int]], bool],
     max_new: int | None = None,
+    seq_len: int | None = None,
     on_full: Callable[[int], int | None] | None = None,
     should_stop: StopCheck | None = None,
 ) -> Iterator[int]:
@@ -533,19 +534,21 @@ def generate(
     *token* was produced by a prefill and is yielded first. *next_token* maps
     a step's host logits to a token id (``sample`` plus any vocab remap);
     *stop* sees the last token and the generation so far. When *pos* reaches
-    ``decoder.seq_len``, *on_full(pos)* (the KV window roll) returns the new
+    *seq_len* (default: the decoder capacity), *on_full(pos)* returns the new
     position or None to stop; without *on_full* generation stops there.
     Raises ``InferenceInterrupted`` when *should_stop* fires.
     """
+    if seq_len is None:
+        seq_len = decoder.seq_len
     gen = [token]
     yield token
     while not stop(token, gen):
         _raise_if_stopped(should_stop)
         if max_new is not None and len(gen) >= max_new:
             return
-        if decoder.seq_len is not None and pos >= decoder.seq_len:
+        if seq_len is not None and pos >= seq_len:
             pos = on_full(pos) if on_full is not None else None
-            if pos is None or pos >= decoder.seq_len:
+            if pos is None or pos >= seq_len:
                 return
         token = next_token(decoder.step(token, pos))
         _raise_if_stopped(should_stop)

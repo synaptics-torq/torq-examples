@@ -62,10 +62,10 @@ Run the demo from the `gemma3` directory:
 
 ```sh
 cd gemma3
-python src/infer.py --instruct-model
+python src/infer.py
 ```
 
-`-m`/`--model` defaults to the model downloaded during setup. Pass `-m` to use a different (e.g. a custom HF repo) model instead.
+`-m`/`--model` defaults to the model downloaded during setup. The default model uses its chat template automatically. When you supply an instruct model with `-m`, also pass `--instruct-model`.
 
 > [!NOTE]
 > The demo defaults to the DMA/dmabuf allocator with device I/O enabled. Use `--tda cpu` to run with the CPU allocator, or `--no-device-io` to pass user inputs as NumPy arrays.
@@ -86,13 +86,13 @@ Run `python src/infer.py -h` to see all available inference options.
 
 ```sh
 cd gemma3
-python src/validate.py --instruct-model
+python src/validate.py
 ```
 
 The translation modes score OPUS-100 English to Spanish ([Helsinki-NLP/opus-100](https://huggingface.co/datasets/Helsinki-NLP/opus-100)) instead: `--mode bleu` (corpus BLEU-4) or `--mode teacher-forced` (next-token accuracy); `--config es-en` translates the other way. They record the `bleu` or `token_accuracy` metric:
 
 ```sh
-python src/validate.py --instruct-model --mode bleu --samples 10
+python src/validate.py --mode bleu --samples 10
 ```
 
 The rows are downloaded from Hugging Face on the first run and cached under `$MODELS/datasets/` (copy that folder to a board without network access). The data is not part of this repository: check the dataset card for its license and terms of use. `--dataset`, `--config`, `--split` and `--samples` select other data (the defaults are the `validation` list in `info.json`).
