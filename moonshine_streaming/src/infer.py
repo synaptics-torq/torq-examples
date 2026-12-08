@@ -31,6 +31,7 @@ from moonshine_streaming.setup_demo import (
     local_moonshine_streaming_model_dir,
 )
 from moonshine_streaming.src.runner import MoonshineStaticStreamingModel, find_asset
+from utils.audio import resample
 from utils.runtime import add_common_inference_args
 from utils.tasks.automatic_speech_recognition import infer_main
 
@@ -160,17 +161,6 @@ class TerminalListener:
         sys.stdout.write("\n")
         sys.stdout.flush()
         self.prev_lines = 0
-
-
-# ── Utilities ─────────────────────────────────────────────────────────────────
-
-def resample(audio, orig_sr, target_sr=16000):
-    if orig_sr == target_sr:
-        return audio
-    duration           = len(audio) / orig_sr
-    num_target_samples = int(duration * target_sr)
-    indices            = np.linspace(0, len(audio) - 1, num_target_samples)
-    return np.interp(indices, np.arange(len(audio)), audio).astype(np.float32)
 
 
 # ── Verbose stats ────────────────────────────────────────────────────────────

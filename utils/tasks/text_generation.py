@@ -29,6 +29,7 @@ from utils.model_setup import resolve_default_model
 from utils.datasets import fetch_rows
 from utils.runtime import RuntimeConfig, npu_clock
 from utils.tasks import add_dataset_args, load_items, scored, skip_item
+from utils.version import warn_if_runtime_mismatch
 
 __all__ = [
     "llm_kwargs",
@@ -81,6 +82,7 @@ def llm_kwargs(args) -> dict:
 
 def _resolve_and_ensure(parser, args, *, demo, local_model, ensure_models, download) -> None:
     """Default ``args.model`` to the demo's local model, then refresh it."""
+    warn_if_runtime_mismatch()
     if args.model is None:
         args.model = str(
             resolve_default_model(

@@ -26,6 +26,7 @@ from utils.log import configure_logging
 from utils.metrics import MetricsRun
 from utils.model_setup import resolve_default_model
 from utils.runtime import RuntimeConfig, npu_clock
+from utils.version import warn_if_runtime_mismatch
 
 __all__ = ["infer_main", "resolve_and_ensure", "demo_validation", "add_dataset_args", "load_items", "skip_item", "scored"]
 
@@ -55,6 +56,7 @@ def resolve_and_ensure(
     ``None`` skips the refresh (the demo does not track its models at
     runtime).
     """
+    warn_if_runtime_mismatch()
     if message is None:
         message = _message(demo)
     no_refresh = getattr(args, "no_refresh", False)

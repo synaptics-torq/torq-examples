@@ -15,6 +15,7 @@ from moonshine.setup_demo import (
     local_moonshine_model_dir,
 )
 from moonshine.src.runner import MoonshineRunner
+from utils.audio import resample
 from utils.runtime import add_common_inference_args
 from utils.tasks.automatic_speech_recognition import infer_main
 
@@ -33,9 +34,11 @@ def transcribe_wav(
     tokenizer: Tokenizer,
 ) -> TranscriptionResult:
     data, sample_rate = sf.read(wav, dtype="float32")
-    runner.input_freq = sample_rate
-    audio_duration_ms = data.shape[0] / sample_rate * 1000 if sample_rate > 0 else 0
-    audio = data.astype(np.float32)[np.newaxis, :]
+    if data.ndim > 1:
+        data = data.mean(axis=1)
+    data = resample(data, sample_rate, runner.input_freq)
+    audio_duration_ms = len(data) / runner.input_freq * 1000
+    audio = data[np.newaxis, :]
     tokens = runner.run(audio)
     text = tokenizer.decode_batch(tokens.tolist(), skip_special_tokens=True)[0]
     return TranscriptionResult(text, audio_duration_ms)

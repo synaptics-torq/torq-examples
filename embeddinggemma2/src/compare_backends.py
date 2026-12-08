@@ -257,7 +257,6 @@ def cmd_report(args):
 
 
 def main():
-    warn_if_runtime_mismatch()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
@@ -277,6 +276,7 @@ def main():
     rp.add_argument("--eval", default=str(EVAL))
     rp.add_argument("-o", "--output", default="report.md")
     args = ap.parse_args()
+    warn_if_runtime_mismatch()
     if args.cmd == "run":
         args.model_dir = resolve_model_dir(ap, args.model_dir)
     cmd_run(args) if args.cmd == "run" else cmd_report(args)

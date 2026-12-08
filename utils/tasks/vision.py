@@ -25,6 +25,7 @@ from utils.metrics import MetricsRun
 from utils.model_setup import resolve_default_model
 from utils.runtime import RuntimeConfig, npu_clock
 from utils.tasks import add_dataset_args, load_items
+from utils.version import warn_if_runtime_mismatch
 
 __all__ = ["infer_main", "validate_main", "iou", "match_boxes", "f1_score", "round_box"]
 
@@ -52,6 +53,7 @@ def _resolve_model(
     (optional) fetches it on a first run without one, *message* is the
     no-local-model error (a string or *message(args)*).
     """
+    warn_if_runtime_mismatch()
     if message is None:
         message = _message(demo)
     message = message(args) if callable(message) else message
