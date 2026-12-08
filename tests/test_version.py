@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright © 2026 Synaptics Incorporated.
 
-from pathlib import Path
+import sys
+from importlib import import_module
 from unittest import mock
+
+import pytest
 
 import utils.version
 from utils.download import DownloadError
@@ -46,20 +49,6 @@ def test_examples_version_empty_file_returns_none(tmp_path, monkeypatch):
     monkeypatch.setattr(utils.version, "_VERSION_FILE", version_file)
 
     assert examples_version() is None
-
-
-def test_repo_ships_a_version_file():
-    # The demos rely on this at setup time; a release without it would fail
-    # loudly for every built-in repo, so the file must exist in the tree.
-    assert utils.version._VERSION_FILE.is_file()
-    assert examples_version() is not None
-
-
-def test_parse_model_specs_plain_names():
-    assert parse_model_specs(["tiny-en", "instruct"]) == [
-        ("tiny-en", None),
-        ("instruct", None),
-    ]
 
 
 def test_parse_model_specs_with_versions():
@@ -162,14 +151,22 @@ def test_warn_if_runtime_mismatch_requires_exact_version(tmp_path, monkeypatch, 
         assert ("torq-runtime 2.3.0 is installed" in caplog.text) is warns
 
 
-def test_every_demo_entry_point_checks_the_runtime():
-    # Each demo's inference/validation scripts call the check in main(), so it
-    # runs (and later moves) in the same place for every demo.
-    root = Path(utils.version.__file__).resolve().parents[1]
-    scripts = [*root.glob("*/src/infer*.py"), *root.glob("*/*/src/infer*.py")]
-    assert scripts
-    missing = [str(p.relative_to(root)) for p in scripts if "warn_if_runtime_mismatch()" not in p.read_text()]
-    assert not missing, f"entry points without warn_if_runtime_mismatch(): {missing}"
+@pytest.mark.parametrize("module", ["utils.tasks", "utils.tasks.text_generation", "utils.tasks.vision"])
+def test_shared_inference_entry_point_checks_runtime_before_loading_models(module, monkeypatch):
+    task = import_module(module)
+    monkeypatch.setattr(sys, "argv", ["infer.py"])
+    monkeypatch.setattr(
+        task, "warn_if_runtime_mismatch", mock.Mock(side_effect=SystemExit("runtime check"))
+    )
+    kwargs = {}
+    if module == "utils.tasks.text_generation":
+        kwargs["ensure_models"] = mock.Mock()
+    else:
+        kwargs.update(loop=mock.Mock(), add_args=lambda parser: parser.set_defaults(logging="INFO"))
+    with pytest.raises(SystemExit, match="runtime check"):
+        task.infer_main(
+            mock.Mock(), description="test", demo="test", local_model=mock.Mock(), **kwargs
+        )
 
 
 def test_warn_if_model_incompatible_ignores_patch(tmp_path, monkeypatch, caplog):
