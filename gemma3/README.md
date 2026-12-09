@@ -93,18 +93,10 @@ Run `python src/validate.py -h` to see all available validation options.
 
 ## Build the model
 
-The instruct model on Hugging Face (`Synaptics/gemma-3-270-GPTQ-int4-it-torq`)
-comes from one [torq-tools](https://github.com/synaptics-torq/torq-tools) command
-(see its `src/torq/models/gemma3/README.md`):
+Use the current torq-tools exporter to build Gemma 3 270M instruct with the GPTQ checkpoint from `Synaptics/gemma-3-270-GPTQ-int4-it-torq`.
 
 ```sh
 torq-export-model gemma3 --instruct-model --trim-vocab
 ```
 
-The command quantizes the weights to INT4 with the GPTQ checkpoint of the model
-repository and compiles with the stream-schedule prefetch. It writes
-`transformer.vmfb`, `transformer_prefill.vmfb`, `lm_head.vmfb.trim` and the host
-files to `models/google/gemma-3-270m-it/export/trim/split_lm_head/quantized/static/compiled/`.
-Copy that directory to the board and pass its `transformer.vmfb` with `-m` to
-use your own build. The demo picks up `transformer_prefill.vmfb` (see the tip
-in [Running](#running)).
+The command writes `transformer.vmfb`, `lm_head.vmfb.trim` and the host files to `models/google/gemma-3-270m-it/export/trim/split_lm_head/quantized/static/compiled/`. With a compiler that supports symbolic batched prefill, the decoder handles both prefill and decode and advertises its supported sizes in VMFB reflection. Copy the directory to the board and pass its `transformer.vmfb` with `-m`.

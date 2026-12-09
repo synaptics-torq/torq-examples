@@ -2,10 +2,12 @@
 # SPDX-FileCopyrightText: Copyright © 2026 Synaptics Incorporated.
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from utils.llm import DecoderOnlyLLMRunner
+from utils.llm import _batch_prefill_sizes_from_model
 
 
 class RecordingRunner(DecoderOnlyLLMRunner):
@@ -40,7 +42,45 @@ def test_context_failure_happens_before_execution():
 
 
 @pytest.mark.parametrize("sizes", ["8", [3, 8], [1, 1, 8], [1, 0]])
-def test_malformed_config_sizes_fail_before_loading(tmp_path, sizes):
-    (tmp_path / "config.json").write_text(json.dumps({"batch_prefill_sizes": sizes}))
-    with pytest.raises(ValueError, match="batch_prefill_sizes"):
-        DecoderOnlyLLMRunner.__init__(RecordingRunner.__new__(RecordingRunner), tmp_path / "model.vmfb")
+def test_malformed_reflection_sizes_fail(sizes):
+    invoker = SimpleNamespace(vm_function=SimpleNamespace(reflection={"torq.batch_sizes": sizes}))
+    with pytest.raises(ValueError, match="torq.batch_sizes"):
+        _batch_prefill_sizes_from_model(SimpleNamespace(_invoker=invoker), None, False)
+
+
+def test_reflection_batch_sizes_without_reloading(tmp_path, monkeypatch):
+    model_path = tmp_path / "model.vmfb"
+    (tmp_path / "config.json").write_text(json.dumps({
+        "batch_prefill_sizes": [1, 8],
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+    }))
+    assert _batch_prefill_sizes_from_model(SimpleNamespace(), None, False) == ()
+    loads = []
+
+    class FakeManagedRunner:
+        def __init__(self, path, **kwargs):
+            loads.append(path)
+            self.model_path = path
+            self._invoker = SimpleNamespace(
+                vm_function=SimpleNamespace(
+                    reflection={"torq.batch_sizes": "1,3,8"}
+                )
+            )
+
+    monkeypatch.setattr("utils.llm.ManagedSelfAttnCacheRunner", FakeManagedRunner)
+    runner = RecordingRunner.__new__(RecordingRunner)
+    runner._validate_decode_model = lambda: None
+    runner._query_model_seq_len = lambda: 64
+    monkeypatch.setattr(
+        "utils.llm.Tokenizer.from_file",
+        lambda path: (_ for _ in ()).throw(StopIteration),
+    )
+    with pytest.raises(StopIteration):
+        DecoderOnlyLLMRunner.__init__(runner, model_path)
+
+    assert runner._batch_prefill_sizes == (1, 3, 8)
+    assert loads == [model_path]
+    assert _batch_prefill_sizes_from_model(
+        SimpleNamespace(_invoker=runner._model._invoker), None, True
+    ) == (1,)
