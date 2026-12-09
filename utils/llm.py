@@ -135,6 +135,35 @@ def resolve_prefill_model_path(
     return discovered
 
 
+def _batch_prefill_sizes_from_model(
+    model,
+    prefill_model_path: str | os.PathLike | None,
+    disable_prefill: bool,
+) -> tuple[int, ...]:
+    invoker = getattr(model, "_invoker", None)
+    vm_function = getattr(invoker, "vm_function", None)
+    reflection = getattr(vm_function, "reflection", None) or {}
+    if "torq.batch_sizes" not in reflection:
+        return ()
+    sizes = reflection["torq.batch_sizes"]
+    message = "VMFB torq.batch_sizes must contain distinct positive sizes including 1"
+    if isinstance(sizes, str):
+        try:
+            sizes = [int(part) for part in sizes.split(",")]
+        except ValueError as error:
+            raise ValueError(message) from error
+    if (
+        not isinstance(sizes, (list, tuple))
+        or any(type(size) is not int or size < 1 for size in sizes)
+        or len(set(sizes)) != len(sizes)
+        or 1 not in sizes
+    ):
+        raise ValueError(message)
+    if prefill_model_path is not None:
+        raise ValueError("a symbolic decoder uses one function; do not provide a companion prefill model")
+    return (1,) if disable_prefill else tuple(sorted(sizes))
+
+
 def resolve_token_id_lut(
     logits_size: int | None,
     vocab_size: int | None,
@@ -274,27 +303,10 @@ class DecoderOnlyLLMRunner(ABC):
         self._logger = logging.getLogger(self.__class__.__name__)
         self._debug_logging = self._logger.isEnabledFor(logging.DEBUG)
 
-        config_file = Path(model_path).parent / "config.json"
-        metadata = json.loads(config_file.read_text()) if config_file.exists() else {}
-        sizes = metadata.get("batch_prefill_sizes") or ()
-        if sizes and (not isinstance(sizes, list) or any(type(n) is not int or n < 1 for n in sizes) or len(set(sizes)) != len(sizes) or 1 not in sizes):
-            raise ValueError("batch_prefill_sizes must contain distinct positive sizes including 1")
-        self._batch_prefill_sizes = tuple(sorted(sizes))
-        if self._batch_prefill_sizes and prefill_model_path is not None:
-            raise ValueError("a symbolic decoder uses one function; do not provide a companion prefill model")
-        if self._batch_prefill_sizes and disable_prefill:
-            self._batch_prefill_sizes = (1,)
-
         lm_head_path = resolve_lm_head_path(
             model_path,
             lm_head_path,
             disable_lm_head=disable_lm_head,
-            logger=self._logger,
-        )
-        prefill_path = resolve_prefill_model_path(
-            model_path,
-            prefill_model_path,
-            disable_prefill=disable_prefill or bool(self._batch_prefill_sizes),
             logger=self._logger,
         )
         self._model = ManagedSelfAttnCacheRunner(
@@ -302,6 +314,17 @@ class DecoderOnlyLLMRunner(ABC):
             n_threads=n_threads,
             runtime_flags=runtime_flags,
             device_io=device_io,
+        )
+        self._batch_prefill_sizes = _batch_prefill_sizes_from_model(
+            self._model,
+            prefill_model_path,
+            disable_prefill,
+        )
+        prefill_path = resolve_prefill_model_path(
+            model_path,
+            prefill_model_path,
+            disable_prefill=disable_prefill or bool(self._batch_prefill_sizes),
+            logger=self._logger,
         )
         if lm_head_path is not None:
             self._model = SplitLMHeadRunner(
