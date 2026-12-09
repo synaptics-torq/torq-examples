@@ -169,3 +169,36 @@ Video inference options:
 - `--profile`: print Torq resource profiling info and exit
 
 Use `python src/infer.py -h` and `python src/infer_video.py -h` to see all options.
+
+### Gesture radio on Astra Machina
+
+The live radio demo uses the same YOLOv8n Pose INT8 model. The Torq NPU infers
+body keypoints and the CPU maps raised wrists to player commands. It needs no
+second model, network radio service, or person tracking.
+
+After the stock pose demo works with a camera, run this from `pose_estimation`:
+
+```sh
+python src/infer_video.py --camera-device auto --rotate 0 --device torq \
+  --device-io --no-refresh --gesture-control --display
+```
+
+The default mode displays a silent, simulated three-track playlist. Without a
+Wayland session, omit `--display` to see the player state in the terminal.
+For real playback, pass a local audio file with `--radio-track` and repeat the
+flag for each track. This requires PyGObject, GStreamer `playbin`, plugins for
+the audio file format, and a working board audio output. The demo changes the
+player's volume, not the board's system volume.
+
+| Pose (your left/right) | Action |
+| --- | --- |
+| Right hand above right shoulder | Increase volume by 10 percentage points |
+| Left hand above left shoulder | Decrease volume by 10 percentage points |
+| Both hands above shoulders | Next track (wraps at the end) |
+
+Start with both hands lowered, then hold your gesture for roughly half a
+second. Raise both hands together for next track. Lower both again before each
+new command. Keep wrists and shoulders in view; commands are suppressed when
+the pose is unreliable or the model detects more than one person. Use a single
+operator with a clear view of their upper body. This is not a user identity or
+access control feature.

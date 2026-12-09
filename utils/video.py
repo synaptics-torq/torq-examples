@@ -9,6 +9,8 @@ import json
 import os
 import subprocess
 import threading
+import time
+from dataclasses import dataclass
 
 
 def configure_camera(device, controls):
@@ -168,10 +170,17 @@ class RotatingJsonArrayWriter:
         self._close_current_file()
 
 
+@dataclass(frozen=True)
+class FrameInfo:
+    sequence: int
+    time_ns: int  # monotonic dequeue time for live input, media time for files
+
+
 class FrameGrabber:
     def __init__(self, cap):
         self._cap = cap
         self._frame = None
+        self._info = FrameInfo(0, 0)
         self._lock = threading.Lock()
         self._stopped = False
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -180,11 +189,12 @@ class FrameGrabber:
     def _run(self):
         while not self._stopped:
             ret, frame = self._cap.read()
-            if not ret:
-                self._stopped = True
-                break
             with self._lock:
+                if not ret:
+                    self._stopped = True
+                    break
                 self._frame = frame
+                self._info = FrameInfo(self._info.sequence + 1, time.monotonic_ns())
 
     def read(self):
         with self._lock:
@@ -195,6 +205,15 @@ class FrameGrabber:
     def stop(self):
         self._stopped = True
         self._thread.join(timeout=1.0)
+
+    def read_new(self, after_sequence):
+        """Return a fresh frame, or distinguish waiting from stream termination."""
+        with self._lock:
+            if self._stopped:
+                return None, None, True
+            if self._info.sequence <= after_sequence:
+                return None, None, False
+            return self._frame.copy(), self._info, False
 
 
 def shutdown_display_pipeline(Gst, pipeline, appsrc):
@@ -281,7 +300,7 @@ def build_video_argparser(description, default_json_results="results.json", mode
     return parser
 
 
-def run_video_inference_loop(args, process_fn, ui_title, display_ui=None):
+def run_video_inference_loop(args, process_fn, ui_title, display_ui=None, *, fresh_frames=False):
     """Run the main video inference loop.
 
     Args:
@@ -289,14 +308,19 @@ def run_video_inference_loop(args, process_fn, ui_title, display_ui=None):
         process_fn: callable(bgr_frame) ->
             (annotated_frame, frame_detections, infer_time_ms, log_str)
         ui_title: title string shown in the on-screen display overlay
+        fresh_frames: pass FrameInfo via the frame_info keyword and process each
+            live capture at most once; incompatible with raw YUYV input
     """
     import sys
-    import time
+    import math
     from collections import deque
     import cv2
     from utils.draw import draw_ui, letterbox_frame
 
     _MAX_DETECTIONS_TO_KEEP = 60
+
+    if fresh_frames and getattr(args, "raw_yuyv", False):
+        raise ValueError("fresh-frame callbacks do not support raw YUYV input")
 
     Gst = None
     display_pipeline = None
@@ -350,7 +374,9 @@ def run_video_inference_loop(args, process_fn, ui_title, display_ui=None):
 
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    src_fps = cap.get(cv2.CAP_PROP_FPS) or args.camera_fps or 15
+    src_fps = cap.get(cv2.CAP_PROP_FPS)
+    if not math.isfinite(src_fps) or src_fps <= 0:
+        src_fps = args.camera_fps or 15
     out_fps = int(src_fps) if src_fps > 0 else 15
     display_fps = out_fps if out_fps > 0 else 15
 
@@ -374,10 +400,20 @@ def run_video_inference_loop(args, process_fn, ui_title, display_ui=None):
     fps = 0.0
     fps_time = time.time()
     last_log_str = ""
+    last_sequence = 0
 
     try:
         while True:
-            if grabber is not None:
+            if grabber is not None and fresh_frames:
+                bgr_frame, frame_info, stopped = grabber.read_new(last_sequence)
+                if stopped:
+                    break
+                if frame_info is None:
+                    time.sleep(0.005)
+                    continue
+                last_sequence = frame_info.sequence
+                ret = True
+            elif grabber is not None:
                 while True:
                     ret, bgr_frame = grabber.read()
                     if ret:
@@ -385,6 +421,8 @@ def run_video_inference_loop(args, process_fn, ui_title, display_ui=None):
                     time.sleep(0.005)
             else:
                 ret, bgr_frame = cap.read()
+                if fresh_frames:
+                    frame_info = FrameInfo(frame_count + 1, int(frame_count * 1e9 / src_fps))
             if not ret or bgr_frame is None:
                 break
 
@@ -411,6 +449,10 @@ def run_video_inference_loop(args, process_fn, ui_title, display_ui=None):
                 elif args.rotate == 270:
                     raw_frame = cv2.rotate(raw_frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
                 annotated, frame_detections, infer_time, log_str = process_fn(bgr_frame, raw_frame)
+            elif fresh_frames:
+                annotated, frame_detections, infer_time, log_str = process_fn(
+                    bgr_frame, frame_info=frame_info,
+                )
             else:
                 annotated, frame_detections, infer_time, log_str = process_fn(bgr_frame)
 

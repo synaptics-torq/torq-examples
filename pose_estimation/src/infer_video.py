@@ -11,6 +11,7 @@ from pose_estimation.setup_demo import (
     ensure_pose_estimation_models,
     local_pose_model_path,
 )
+from pose_estimation.src.gesture_radio import GestureRecognizer, GstAudio, RadioPlayer
 from utils.runtime import (
     build_runtime_flags,
     cleanup_npu_after_inference,
@@ -29,14 +30,36 @@ from utils.model_setup import resolve_default_model
 from utils.version import warn_if_runtime_mismatch
 
 
-def make_process_fn(runner):
-    def process_fn(bgr_frame):
+def make_process_fn(runner, radio=None):
+    recognizer = GestureRecognizer() if radio is not None else None
+    last_action = ""
+
+    def process_fn(bgr_frame, *, frame_info=None):
+        nonlocal last_action
         input_data, pad_info, orig_shape = preprocess_frame_cv(bgr_frame)
         raw_out = runner.infer(input_data)
         outputs = dequantize_out(raw_out, 0.0056150914169847965, -117)
         detections = postprocess_pose(outputs, orig_shape, pad_info)
         annotated, frame_detections = annotate_pose_frame(bgr_frame, detections)
         log_str = f"Poses: {len(detections)}"
+        if radio is not None:
+            import cv2
+
+            radio.poll()
+            action = recognizer.update(detections, frame_info, bgr_frame.shape[1])
+            if action is not None:
+                radio.apply(action)
+                last_action = action
+            hint = "Show one person"
+            if len(detections) == 1:
+                hint = "Gesture ready" if recognizer.armed else "Lower both hands to arm"
+            status = f"{radio.label} | {last_action or 'No command'}"
+            for y, line in ((25, status), (48, hint)):
+                cv2.putText(annotated, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.55, (0, 0, 0), 4, cv2.LINE_AA)
+                cv2.putText(annotated, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.55, (255, 255, 255), 1, cv2.LINE_AA)
+            log_str += f" | {status} | {hint}"
         return annotated, frame_detections, runner.infer_time_ms, log_str
     return process_fn
 
@@ -48,7 +71,19 @@ def main():
         model_required=False,
         model_help="Path to the model VMFB (default: the one setup_demo.py downloaded)",
     )
+    parser.add_argument("--gesture-control", action="store_true", help="Enable the gesture radio")
+    parser.add_argument("--radio-track", action="append", type=Path, default=[],
+                        help="Local audio file; repeat for a playlist. Omit for silent placeholder tracks.")
     args = parser.parse_args()
+    if args.radio_track and not args.gesture_control:
+        parser.error("--radio-track requires --gesture-control")
+    if args.gesture_control and args.raw_yuyv:
+        parser.error("--gesture-control does not support --raw-yuyv")
+    if args.gesture_control and args.profile:
+        parser.error("--gesture-control cannot be combined with --profile")
+    for track in args.radio_track:
+        if not track.is_file():
+            parser.error(f"not a local audio file: {track}")
     configure_logging("INFO")
     warn_if_runtime_mismatch()
 
@@ -72,11 +107,23 @@ def main():
     if run_profile_if_requested(args, runtime_flags):
         return
 
-    runner = setup_npu_and_runner(args, runtime_flags)
+    radio = None
     try:
-        run_video_inference_loop(args, make_process_fn(runner), "Pose Estimation")
+        runner = setup_npu_and_runner(args, runtime_flags)
+        if args.gesture_control:
+            radio = RadioPlayer(args.radio_track, GstAudio() if args.radio_track else None)
+            radio.start()
+        run_video_inference_loop(
+            args, make_process_fn(runner, radio),
+            "Gesture Radio" if radio is not None else "Pose Estimation",
+            fresh_frames=radio is not None,
+        )
     finally:
-        cleanup_npu_after_inference()
+        try:
+            if radio is not None:
+                radio.close()
+        finally:
+            cleanup_npu_after_inference()
 
 
 if __name__ == "__main__":
