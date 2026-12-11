@@ -201,4 +201,6 @@ second. Raise both hands together for next track. Lower both again before each
 new command. Keep wrists and shoulders in view; commands are suppressed when
 the pose is unreliable or the model detects more than one person. Use a single
 operator with a clear view of their upper body. This is not a user identity or
-access control feature.
+access control feature. Brief detector/keypoint dropouts are tolerated, but
+they do not count toward the hold time; prolonged loss or ambiguous multi-person
+input resets the gesture and requires neutral hands to arm again.

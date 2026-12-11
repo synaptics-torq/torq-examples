@@ -52,7 +52,10 @@ def make_process_fn(runner, radio=None):
                 last_action = action
             hint = "Show one person"
             if len(detections) == 1:
-                hint = "Gesture ready" if recognizer.armed else "Lower both hands to arm"
+                if not recognizer.pose_valid:
+                    hint = "Keep shoulders and wrists visible"
+                else:
+                    hint = "Gesture ready" if recognizer.armed else "Lower both hands to arm"
             status = f"{radio.label} | {last_action or 'No command'}"
             for y, line in ((25, status), (48, hint)):
                 cv2.putText(annotated, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX,

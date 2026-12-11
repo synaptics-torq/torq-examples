@@ -12,14 +12,19 @@ from pathlib import Path
 class GestureRecognizer:
     """Debounce fresh observations without identifying or tracking people."""
 
+    _MISS_GRACE_NS = 200_000_000
+
     def __init__(self):
         self._last_frame = None
+        self._pose_valid = False
         self._reset()
 
     def _reset(self):
         self._armed = False
         self._candidate = None
-        self._since = None
+        self._candidate_elapsed = 0
+        self._last_valid_pose_ns = None
+        self._missing_since = None
 
     @staticmethod
     def _pose(detections, frame_width):
@@ -59,6 +64,11 @@ class GestureRecognizer:
     def armed(self):
         return self._armed
 
+    @property
+    def pose_valid(self):
+        """Whether the current observation has one usable set of body joints."""
+        return self._pose_valid
+
     def update(self, detections, frame_info, frame_width):
         """Return at most one action per raise, after a stable pose hold."""
         if frame_info is None:
@@ -71,22 +81,42 @@ class GestureRecognizer:
                 self._reset()
         self._last_frame = frame_info
 
-        pose = self._pose(detections, frame_width)
-        if pose is None:
+        if len(detections) > 1:
+            self._pose_valid = False
             self._reset()
             return None
-        if pose == "transition":
-            self._candidate = self._since = None
-            return None
-        if pose != self._candidate:
-            self._candidate, self._since = pose, frame_info.time_ns
+
+        pose = self._pose(detections, frame_width)
+        if pose is None:
+            self._pose_valid = False
+            if self._missing_since is None:
+                self._missing_since = frame_info.time_ns
+            elif frame_info.time_ns - self._missing_since > self._MISS_GRACE_NS:
+                self._reset()
             return None
 
-        elapsed = frame_info.time_ns - self._since
+        missed_frames = self._missing_since is not None
+        if missed_frames and frame_info.time_ns - self._missing_since > self._MISS_GRACE_NS:
+            self._reset()
+        self._missing_since = None
+        self._pose_valid = True
+
+        if pose == "transition":
+            self._candidate = None
+            self._candidate_elapsed = 0
+            self._last_valid_pose_ns = None
+            return None
+        if pose != self._candidate:
+            self._candidate = pose
+            self._candidate_elapsed = 0
+        elif not missed_frames and self._last_valid_pose_ns is not None:
+            self._candidate_elapsed += frame_info.time_ns - self._last_valid_pose_ns
+        self._last_valid_pose_ns = frame_info.time_ns
+
         if pose == "neutral":
-            if elapsed >= 200_000_000:
+            if self._candidate_elapsed >= 200_000_000:
                 self._armed = True
-        elif self._armed and elapsed >= 400_000_000:
+        elif self._armed and self._candidate_elapsed >= 400_000_000:
             self._armed = False
             return pose
         return None

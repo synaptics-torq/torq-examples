@@ -17,6 +17,13 @@ def pose(*, left=False, right=False, confidence=1.0, x=100):
     return (None, 1, points)
 
 
+def transition_pose():
+    points = [(0, 0, 0)] * 17
+    points[5], points[6] = (100, 130, 1), (180, 130, 1)
+    points[9], points[10] = (100, 122, 1), (180, 122, 1)
+    return (None, 1, points)
+
+
 class Observations:
     def __init__(self):
         self.recognizer = GestureRecognizer()
@@ -53,7 +60,7 @@ def test_brief_one_hand_before_two_does_not_change_volume():
     assert session.hold(pose(right=True, left=True)) == ["next track"]
 
 
-@pytest.mark.parametrize("interruption", [(), (pose(), pose(x=400)), (pose(confidence=0.1),)])
+@pytest.mark.parametrize("interruption", [(pose(), pose(x=400)),])
 def test_loss_or_ambiguity_requires_rearming(interruption):
     session = Observations()
     session.hold(pose())
@@ -62,6 +69,45 @@ def test_loss_or_ambiguity_requires_rearming(interruption):
     assert session.hold(pose(right=True)) == []
     session.hold(pose())
     assert session.hold(pose(right=True)) == ["volume up"]
+
+
+def test_brief_detection_dropouts_do_not_cancel_or_advance_gesture_hold():
+    session = Observations()
+    session.hold(pose())
+    assert session.hold(pose(right=True), count=3) == []
+    assert session.frame([]) is None
+    assert session.hold(pose(right=True), count=2) == []
+    assert session.hold(pose(right=True), count=2) == ["volume up"]
+
+
+def test_prolonged_detection_loss_resets_and_requires_neutral_rearm():
+    session = Observations()
+    session.hold(pose())
+    session.hold(pose(right=True), count=3)
+    for _ in range(4):
+        session.frame([])
+    assert not session.recognizer.armed
+    assert session.hold(pose(right=True)) == []
+    session.hold(pose())
+    assert session.hold(pose(right=True)) == ["volume up"]
+
+
+def test_low_confidence_keypoint_dropout_is_tolerated_briefly():
+    session = Observations()
+    session.hold(pose())
+    assert session.hold(pose(right=True), count=3) == []
+    assert session.frame([pose(right=True, confidence=0.1)]) is None
+    assert session.hold(pose(right=True), count=2) == []
+    assert session.hold(pose(right=True), count=2) == ["volume up"]
+
+
+def test_ambiguous_wrist_height_restarts_gesture_hold():
+    session = Observations()
+    session.hold(pose())
+    assert session.hold(pose(right=True), count=3) == []
+    assert session.frame([transition_pose()]) is None
+    assert session.hold(pose(right=True), count=3) == []
+    assert session.hold(pose(right=True), count=2) == ["volume up"]
 
 
 def test_duplicate_frames_and_stale_gaps_do_not_advance_hold():
