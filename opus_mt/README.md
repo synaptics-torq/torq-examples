@@ -1,6 +1,6 @@
 # OPUS-MT Translation Demo
 
-English text translation with [OPUS-MT](https://huggingface.co/Helsinki-NLP) (MarianMT, 6 encoder +
+Text translation with [OPUS-MT](https://huggingface.co/Helsinki-NLP) (MarianMT, 6 encoder +
 6 decoder layers, about 77M parameters, Apache-2.0) using Torq VMFB models. The translation is
 printed as it is decoded. At start-up you choose whether the model runs on the Torq NPU or on the
 CPU, so the two can be compared on the same sentences.
@@ -9,6 +9,8 @@ CPU, so the two can be compared on the same sentences.
 |---|---|---|---|
 | `en-es` (default) | English to Spanish | [opus-mt-en-es](https://huggingface.co/Helsinki-NLP/opus-mt-en-es) | `Synaptics/opus-mt-en-es-w8a8-torq` |
 | `en-zh` | English to Chinese (Simplified) | [opus-mt-en-zh](https://huggingface.co/Helsinki-NLP/opus-mt-en-zh) | `Synaptics/opus-mt-en-zh-w8a8-torq` |
+| `en-ja` | English to Japanese | [opus-tatoeba-en-ja](https://huggingface.co/Helsinki-NLP/opus-tatoeba-en-ja) | `Synaptics/opus-mt-en-ja-w8a8-torq` |
+| `ko-en` | Korean to English | [opus-mt-ko-en](https://huggingface.co/Helsinki-NLP/opus-mt-ko-en) | `Synaptics/opus-mt-ko-en-w8a8-torq` |
 
 The models are built for the SL2610.
 
@@ -31,8 +33,8 @@ python setup_demos.py opus_mt
 ```
 
 This downloads the English to Spanish model to `models/Synaptics/opus-mt-en-es-w8a8-torq/`.
-To add English to Chinese, run `python setup_demo.py en-zh` from the `opus_mt` directory (the demo
-also downloads a missing model on first use).
+To add another language pair, run for example `python setup_demo.py en-zh` from the `opus_mt`
+directory (the demo also downloads a missing model on first use).
 
 By default the demo downloads the model version matching this repo's `VERSION` file (see the
 [repo README](../README.md) for the versioning scheme). To pin a specific release tag instead, use:
@@ -65,7 +67,7 @@ La reunión se ha trasladado al próximo martes a las tres de la tarde.
   (364 ms, TTFT: 46 ms, 47.1 tok/s, NPU)
 ```
 
-- `--lang en-zh` translates to Chinese instead of Spanish.
+- `--lang en-zh`, `--lang en-ja` or `--lang ko-en` selects another language pair.
 - `--device npu` or `--device cpu` skips the question.
 - Sentences given on the command line are translated and the demo exits:
   `python src/infer.py --device npu "Where is the nearest train station?"`
@@ -98,17 +100,23 @@ and the embedding lookup and token pick are unchanged.
 ## Performance
 
 SL2610, greedy decoding, medians over 200 sentences per language pair (100 from the Tatoeba test
-set, 100 from FLORES-200 devtest):
+set, 100 from FLORES-200 devtest). All four models have the same size and measure the same:
 
 | | NPU | CPU (same graphs, 2 threads) |
 |---|---|---|
-| Time to first token | 46 ms | 219 ms |
-| Decode rate | 47.7 tok/s | 32.1 tok/s |
-| English to Spanish, BLEU Tatoeba / FLORES | 54.7 / 27.2 | 54.7 / 28.6 |
-| English to Chinese, BLEU Tatoeba / FLORES | 38.8 / 29.8 | 37.9 / 31.0 |
+| Time to first token | 46 ms | 220 ms |
+| Decode rate | 48 tok/s | 32 tok/s |
 
-The timings are those of the Spanish model; the Chinese model has the same size and measures the
-same (46 ms, 47.8 tok/s on the NPU). The NPU time to first token does not depend on the sentence
-length, because the encoder always runs on 64 tokens. The CPU column runs those same fixed-size
-graphs; a CPU graph without padding reaches the first token sooner on short sentences. The fp32
-models score 54.1 / 28.1 (Spanish) and 36.9 / 30.1 (Chinese) BLEU on the same sentences.
+The NPU time to first token does not depend on the sentence length, because the encoder always
+runs on 64 tokens. The CPU column runs those same fixed-size graphs; a CPU graph without padding
+reaches the first token sooner on short sentences.
+
+BLEU on the same sentences, Tatoeba / FLORES (Chinese with the `zh` tokenizer, Japanese at
+character level):
+
+| | NPU | CPU (same graphs) | fp32 model |
+|---|---|---|---|
+| English to Spanish | 54.7 / 27.2 | 54.7 / 28.6 | 54.1 / 28.1 |
+| English to Chinese | 38.8 / 29.8 | 37.9 / 31.0 | 36.9 / 30.1 |
+| English to Japanese | 26.7 / 26.5 | 26.7 / 28.4 | 25.6 / 27.6 |
+| Korean to English | 33.0 / 17.2 | 33.4 / 18.0 | 33.6 / 18.1 |
