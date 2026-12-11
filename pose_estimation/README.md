@@ -179,9 +179,16 @@ second model, network radio service, or person tracking.
 After the stock pose demo works with a camera, run this from `pose_estimation`:
 
 ```sh
-python src/infer_video.py --camera-device auto --rotate 0 --device torq \
+python src/infer_video.py --camera-device /dev/video0 \
+  --camera-width 1920 --camera-height 1080 --rotate 0 --device torq \
   --device-io --no-refresh --gesture-control --display
 ```
+
+On the tested SL2619 camera pipeline, 1920×1080 is the highest requested mode
+verified to return frames. Requests for 2048×1080 and 2592×1944 did not stream
+through `/dev/video0`. This is Full HD, not 2K; the precompiled pose model still
+resizes every frame to its 320×320 input, so capture resolution does not change
+the model's inference resolution.
 
 The default mode displays a silent, simulated three-track playlist. Without a
 Wayland session, omit `--display` to see the player state in the terminal.
