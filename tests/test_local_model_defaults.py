@@ -31,6 +31,7 @@ face_setup = _load_setup(("Face_ID", "setup_demo.py"))
 
 from moonshine import setup_demo as moonshine_setup  # noqa: E402
 from moonshine_streaming import setup_demo as moonshine_streaming_setup  # noqa: E402
+from opus_mt import setup_demo as opus_mt_setup  # noqa: E402
 from pose_estimation import setup_demo as pose_setup  # noqa: E402
 
 
@@ -150,6 +151,24 @@ def test_moonshine_incomplete_dir_returns_none(tmp_path):
         moonshine_setup._MOONSHINE_REQUIRED_FILES[:2],
     )
     assert moonshine_setup.local_moonshine_model_dir(base_dir=tmp_path) is None
+
+
+def test_opus_mt_default_returns_the_model_dir(tmp_path):
+    model_dir = _make_dir(
+        tmp_path,
+        opus_mt_setup.OPUS_MT_HF_REPO_MAP["en-es"],
+        opus_mt_setup._OPUS_MT_REQUIRED_FILES,
+    )
+    assert opus_mt_setup.local_opus_mt_model_dir(base_dir=tmp_path) == model_dir
+
+
+def test_opus_mt_incomplete_dir_returns_none(tmp_path):
+    _make_dir(
+        tmp_path,
+        opus_mt_setup.OPUS_MT_HF_REPO_MAP["en-es"],
+        opus_mt_setup._OPUS_MT_REQUIRED_FILES[:2],
+    )
+    assert opus_mt_setup.local_opus_mt_model_dir(base_dir=tmp_path) is None
 
 
 def test_moonshine_streaming_default_returns_the_model_dir(tmp_path):
