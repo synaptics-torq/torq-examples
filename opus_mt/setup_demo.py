@@ -15,6 +15,7 @@ logger = logging.getLogger("opus_mt.setup")
 
 OPUS_MT_HF_REPO_MAP: Final[dict[str, str]] = {
     "en-es": "Synaptics/opus-mt-en-es-w8a8-torq",
+    "en-zh": "Synaptics/opus-mt-en-zh-w8a8-torq",
 }
 _DEFAULT_MODELS: Final[list[str]] = ["en-es"]
 # encoder/decoder.vmfb run on the NPU; encoder/decoder.onnx are the same graphs for the CPU option.

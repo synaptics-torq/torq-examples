@@ -162,6 +162,13 @@ def test_opus_mt_default_returns_the_model_dir(tmp_path):
     assert opus_mt_setup.local_opus_mt_model_dir(base_dir=tmp_path) == model_dir
 
 
+def test_opus_mt_language_pair_selects_its_own_model_dir(tmp_path):
+    es = _make_dir(tmp_path, opus_mt_setup.OPUS_MT_HF_REPO_MAP["en-es"], opus_mt_setup._OPUS_MT_REQUIRED_FILES)
+    zh = _make_dir(tmp_path, opus_mt_setup.OPUS_MT_HF_REPO_MAP["en-zh"], opus_mt_setup._OPUS_MT_REQUIRED_FILES)
+    assert opus_mt_setup.local_opus_mt_model_dir("en-zh", base_dir=tmp_path) == zh
+    assert opus_mt_setup.local_opus_mt_model_dir("en-es", base_dir=tmp_path) == es
+
+
 def test_opus_mt_incomplete_dir_returns_none(tmp_path):
     _make_dir(
         tmp_path,

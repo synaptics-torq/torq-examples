@@ -137,7 +137,9 @@ class OpusMTRunner:
     ``device="npu"`` runs ``encoder.vmfb`` / ``decoder.vmfb`` on the Torq NPU, ``device="cpu"``
     runs ``encoder.onnx`` / ``decoder.onnx`` (the same graphs) in ONNX Runtime. The model
     directory also holds ``token_embeddings.npy``, ``position_embeddings.npy`` and
-    ``opus_mt.json``; the embedding lookups and the token pick run on the host.
+    ``opus_mt.json``; the embedding lookups and the token pick run on the host. A model that
+    translates into several languages names its target in ``opus_mt.json``
+    (``target_prefix_token_id``); that token is put in front of every sentence.
     """
 
     def __init__(
@@ -167,10 +169,17 @@ class OpusMTRunner:
         float_dtype = self._models.float_dtype
         self._token_embeddings = _load_table(model_dir / "token_embeddings.npy").astype(float_dtype, copy=False)
         self._position_embeddings = _load_table(model_dir / "position_embeddings.npy").astype(float_dtype, copy=False)
+        self._prefix: list[int] = self._language_prefix(self.config)
         self._n_tokens_gen: int = 0
         self._last_infer_ns: int = 0
         self._time_to_first_token_ns: int = 0
         self._logger.info("Loaded OPUS-MT models from '%s' (%s)", model_dir, device)
+
+    @staticmethod
+    def _language_prefix(config: dict) -> list[int]:
+        """Multi-target models (e.g. English to Chinese) expect a target-language token first."""
+        token_id = config.get("target_prefix_token_id")
+        return [] if token_id is None else [int(token_id)]
 
     @property
     def max_src_tokens(self) -> int:
@@ -197,7 +206,7 @@ class OpusMTRunner:
 
     def fit(self, token_ids: list[int]) -> list[int]:
         """Truncate a tokenized sentence to the encoder length, keeping the end-of-sentence token."""
-        limit = self.max_src_tokens
+        limit = self.max_src_tokens - len(self._prefix)
         if len(token_ids) > limit:
             self._logger.debug("Truncating input from %d to %d tokens", len(token_ids), limit)
             token_ids = token_ids[: limit - 1] + [self.eos_token_id]
@@ -212,7 +221,7 @@ class OpusMTRunner:
         self._n_tokens_gen = 0
         start_ns = perf_counter_ns()
 
-        token_ids = self.fit(list(token_ids))
+        token_ids = self._prefix + self.fit(list(token_ids))
         n = len(token_ids)
         bias = np.full((1, 1, 1, limit), cfg["attention_bias_block"], np.float32)
         bias[..., :n] = 0

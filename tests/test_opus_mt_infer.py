@@ -112,7 +112,7 @@ class _FakeModels:
         return logits
 
 
-def _make_runner(infer, *, max_src=6, vocab=12, width=4):
+def _make_runner(infer, *, max_src=6, vocab=12, width=4, prefix_token=None):
     runner_mod = sys.modules["runner"]
     runner = object.__new__(runner_mod.OpusMTRunner)
     pad, eos = vocab - 1, 0
@@ -122,9 +122,12 @@ def _make_runner(infer, *, max_src=6, vocab=12, width=4):
         "max_src_tokens": max_src, "max_tgt_tokens": 8, "pad_token_id": pad, "eos_token_id": eos,
         "decoder_start_token_id": pad, "attention_bias_block": -30000.0,
     }
+    if prefix_token is not None:
+        runner.config["target_prefix_token_id"] = prefix_token
     runner._models = _FakeModels(vocab, pad, eos)
     runner._token_embeddings = np.arange(vocab * width, dtype=np.float32).reshape(vocab, width)
     runner._position_embeddings = np.ones((8, width), np.float32)
+    runner._prefix = runner._language_prefix(runner.config)
     runner._n_tokens_gen = runner._last_infer_ns = runner._time_to_first_token_ns = 0
     return runner
 
@@ -151,3 +154,15 @@ def test_fit_truncates_to_the_encoder_length_and_keeps_end_of_sentence(infer):
     runner = _make_runner(infer)
     assert runner.fit([1, 2, 3]) == [1, 2, 3]
     assert runner.fit([1, 2, 3, 4, 5, 6, 7, 8, 0]) == [1, 2, 3, 4, 5, 0]
+
+
+def test_target_language_token_goes_first_and_counts_towards_the_length(infer):
+    runner = _make_runner(infer, prefix_token=9)
+
+    list(runner.stream([1, 2, 3, 4, 5, 6, 7, 8, 0]))
+
+    embeddings, bias = runner._models.started
+    assert np.array_equal(embeddings[0, 0], runner._token_embeddings[9])  # the language token
+    assert np.array_equal(embeddings[0, 5], runner._token_embeddings[0])  # end-of-sentence kept
+    assert bias[0, 0, 0].tolist() == [0, 0, 0, 0, 0, 0]
+    assert runner.fit([1, 2, 3, 4, 5, 6, 7, 8, 0]) == [1, 2, 3, 4, 0]  # one slot left for the token

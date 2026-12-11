@@ -12,7 +12,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tokenizers import Tokenizer
 
 from runner import CPU_FILES, NPU_FILES, OpusMTRunner
-from opus_mt.setup_demo import download_opus_mt, ensure_opus_mt_models, local_opus_mt_model_dir
+from opus_mt.setup_demo import (
+    OPUS_MT_HF_REPO_MAP,
+    download_opus_mt,
+    ensure_opus_mt_models,
+    local_opus_mt_model_dir,
+)
 from utils.inference import add_common_inference_args
 from utils.log import configure_logging
 from utils.model_setup import resolve_default_model
@@ -158,7 +163,10 @@ def main(args: argparse.Namespace):
                 _print_translation(text, session.runner, tokenizer)
             return
         if interactive:
-            print("Type an English sentence and press Enter. :npu / :cpu switch device, Ctrl+D exits.")
+            cfg = session.runner.config
+            source = cfg.get("source_language", "source")
+            print(f"{source} to {cfg.get('target_language', 'target')} translation.")
+            print(f"Type a sentence in {source} and press Enter. :npu / :cpu switch device, Ctrl+D exits.")
         while True:
             try:
                 line = input("> " if interactive else "").strip()
@@ -184,7 +192,7 @@ def main(args: argparse.Namespace):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Translate English to Spanish with OPUS-MT, on the Torq NPU or on the CPU."
+        description="Translate English text with OPUS-MT, on the Torq NPU or on the CPU."
     )
     parser.add_argument(
         "text",
@@ -199,6 +207,12 @@ if __name__ == "__main__":
         default=None,
         metavar="DIR",
         help="Path to the OPUS-MT model directory (default: the one setup_demo.py downloaded)",
+    )
+    parser.add_argument(
+        "--lang",
+        choices=list(OPUS_MT_HF_REPO_MAP),
+        default="en-es",
+        help="Language pair to use when -m/--model-dir is not given (default: %(default)s)",
     )
     parser.add_argument(
         "--device",
@@ -218,12 +232,12 @@ if __name__ == "__main__":
         args.model_dir = str(
             resolve_default_model(
                 parser,
-                local_opus_mt_model_dir,
-                download=download_opus_mt,
+                lambda: local_opus_mt_model_dir(args.lang),
+                download=lambda: download_opus_mt([args.lang]),
                 no_refresh=args.no_refresh,
                 message=(
-                    "no local OPUS-MT model found; pass -m/--model-dir or run "
-                    "`python setup_demos.py opus_mt` from torq-examples root"
+                    f"no local OPUS-MT {args.lang} model found; pass -m/--model-dir or run "
+                    f"`python setup_demo.py {args.lang}` from the opus_mt directory"
                 ),
             )
         )
