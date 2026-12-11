@@ -30,8 +30,11 @@ from utils.model_setup import resolve_default_model
 from utils.version import warn_if_runtime_mismatch
 
 
-def make_process_fn(runner, radio=None):
-    recognizer = GestureRecognizer() if radio is not None else None
+def make_process_fn(runner, radio=None, keypoint_confidence_threshold=0.02):
+    recognizer = (
+        GestureRecognizer(keypoint_confidence_threshold)
+        if radio is not None else None
+    )
     last_action = ""
 
     def process_fn(bgr_frame, *, frame_info=None):
@@ -77,6 +80,10 @@ def main():
     parser.add_argument("--gesture-control", action="store_true", help="Enable the gesture radio")
     parser.add_argument("--radio-track", action="append", type=Path, default=[],
                         help="Local audio file; repeat for a playlist. Omit for silent placeholder tracks.")
+    parser.add_argument(
+        "--gesture-keypoint-confidence", type=float, default=0.02,
+        help="Minimum shoulder/wrist confidence for gesture mode (default: %(default)s)",
+    )
     args = parser.parse_args()
     if args.radio_track and not args.gesture_control:
         parser.error("--radio-track requires --gesture-control")
@@ -84,6 +91,8 @@ def main():
         parser.error("--gesture-control does not support --raw-yuyv")
     if args.gesture_control and args.profile:
         parser.error("--gesture-control cannot be combined with --profile")
+    if not 0.0 <= args.gesture_keypoint_confidence <= 1.0:
+        parser.error("--gesture-keypoint-confidence must be between 0 and 1")
     for track in args.radio_track:
         if not track.is_file():
             parser.error(f"not a local audio file: {track}")
@@ -117,7 +126,7 @@ def main():
             radio = RadioPlayer(args.radio_track, GstAudio() if args.radio_track else None)
             radio.start()
         run_video_inference_loop(
-            args, make_process_fn(runner, radio),
+            args, make_process_fn(runner, radio, args.gesture_keypoint_confidence),
             "Gesture Radio" if radio is not None else "Pose Estimation",
             fresh_frames=radio is not None,
         )

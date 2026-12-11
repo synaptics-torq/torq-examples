@@ -96,9 +96,22 @@ def test_low_confidence_keypoint_dropout_is_tolerated_briefly():
     session = Observations()
     session.hold(pose())
     assert session.hold(pose(right=True), count=3) == []
-    assert session.frame([pose(right=True, confidence=0.1)]) is None
+    assert session.frame([pose(right=True, confidence=0.01)]) is None
     assert session.hold(pose(right=True), count=2) == []
     assert session.hold(pose(right=True), count=2) == ["volume up"]
+
+
+def test_keypoint_confidence_threshold_is_configurable():
+    session = Observations()
+    session.recognizer = GestureRecognizer(keypoint_confidence_threshold=0.4)
+    assert session.frame([pose(confidence=0.1)]) is None
+    assert not session.recognizer.pose_valid
+
+
+@pytest.mark.parametrize("threshold", [-0.01, 1.01])
+def test_keypoint_confidence_threshold_must_be_probability(threshold):
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        GestureRecognizer(keypoint_confidence_threshold=threshold)
 
 
 def test_ambiguous_wrist_height_restarts_gesture_hold():

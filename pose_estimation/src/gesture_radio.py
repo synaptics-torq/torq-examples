@@ -14,7 +14,10 @@ class GestureRecognizer:
 
     _MISS_GRACE_NS = 200_000_000
 
-    def __init__(self):
+    def __init__(self, keypoint_confidence_threshold=0.02):
+        if not 0.0 <= keypoint_confidence_threshold <= 1.0:
+            raise ValueError("keypoint confidence threshold must be between 0 and 1")
+        self._keypoint_confidence_threshold = keypoint_confidence_threshold
         self._last_frame = None
         self._pose_valid = False
         self._reset()
@@ -26,16 +29,19 @@ class GestureRecognizer:
         self._last_valid_pose_ns = None
         self._missing_since = None
 
-    @staticmethod
-    def _pose(detections, frame_width):
+    def _pose(self, detections, frame_width):
         if len(detections) != 1 or len(detections[0]) != 3:
             return None
         points = detections[0][2]
         if len(points) != 17:
             return None
         ls, rs, lw, rw = (points[i] for i in (5, 6, 9, 10))  # COCO anatomical sides
-        if any(len(p) != 3 or not all(math.isfinite(v) for v in p) or p[2] < 0.4
-               for p in (ls, rs, lw, rw)):
+        if any(
+            len(p) != 3
+            or not all(math.isfinite(v) for v in p)
+            or p[2] < self._keypoint_confidence_threshold
+            for p in (ls, rs, lw, rw)
+        ):
             return None
         span = math.hypot(ls[0] - rs[0], ls[1] - rs[1])
         if span < max(4, frame_width * 0.02):

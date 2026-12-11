@@ -203,4 +203,7 @@ the pose is unreliable or the model detects more than one person. Use a single
 operator with a clear view of their upper body. This is not a user identity or
 access control feature. Brief detector/keypoint dropouts are tolerated, but
 they do not count toward the hold time; prolonged loss or ambiguous multi-person
-input resets the gesture and requires neutral hands to arm again.
+input resets the gesture and requires neutral hands to arm again. On the SL2619
+demo the default minimum keypoint confidence is 0.02; adjust it with
+`--gesture-keypoint-confidence` only after inspecting that camera's confidence
+values. Lower values accept less-certain wrists and may increase false gestures.
