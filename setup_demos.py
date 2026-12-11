@@ -31,6 +31,7 @@ DEMOS = [
     "LiquidAI-LFM2.5",
     "moonshine",
     "moonshine_streaming",
+    "opus_mt",
     "LiquidAI-LFM2-VL-450M",
     "object_detection",
     "pose_estimation",
@@ -126,6 +127,9 @@ def setup_demo(
         elif name == "moonshine_streaming":
             from moonshine_streaming.setup_demo import setup_moonshine_streaming
             setup_moonshine_streaming(["streaming-tiny-en"], model_version=model_version, no_update=no_update)
+        elif name == "opus_mt":
+            from opus_mt.setup_demo import setup_opus_mt
+            setup_opus_mt(["en-es"], model_version=model_version, no_update=no_update)
         elif name == "LiquidAI-LFM2-VL-450M":
             _mod = _load_demo_module("LiquidAI", "LiquidAI-LFM2-VL-450M", "setup_demo.py")
             _mod.setup_liquidvl_int8(["default"])
