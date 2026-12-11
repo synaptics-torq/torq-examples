@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright © 2026 Synaptics Incorporated.
 
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -12,6 +13,7 @@ from pose_estimation.setup_demo import (
     local_pose_model_path,
 )
 from pose_estimation.src.gesture_radio import GestureRecognizer, GstAudio, RadioPlayer
+from pose_estimation.src.radio_dashboard import RadioDashboard
 from utils.runtime import (
     build_runtime_flags,
     cleanup_npu_after_inference,
@@ -30,7 +32,7 @@ from utils.model_setup import resolve_default_model
 from utils.version import warn_if_runtime_mismatch
 
 
-def make_process_fn(runner, radio=None, keypoint_confidence_threshold=0.02):
+def make_process_fn(runner, radio=None, keypoint_confidence_threshold=0.02, *, dashboard=None):
     recognizer = (
         GestureRecognizer(keypoint_confidence_threshold)
         if radio is not None else None
@@ -56,10 +58,15 @@ def make_process_fn(runner, radio=None, keypoint_confidence_threshold=0.02):
             hint = "Show one person"
             if len(detections) == 1:
                 if not recognizer.pose_valid:
-                    hint = "Keep shoulders and wrists visible"
+                    hint = "Keep shoulders, hips and wrists visible"
                 else:
-                    hint = "Gesture ready" if recognizer.armed else "Lower both hands to arm"
+                    hint = "Gesture ready" if recognizer.armed else "Lower both wrists to hips to arm"
             status = f"{radio.label} | {last_action or 'No command'}"
+            if dashboard is not None:
+                dashboard.update(
+                    volume=radio.volume, track=Path(radio.tracks[radio.index]).name,
+                    action=last_action or "No command", hint=hint,
+                )
             for y, line in ((25, status), (48, hint)):
                 cv2.putText(annotated, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
                             0.55, (0, 0, 0), 4, cv2.LINE_AA)
@@ -78,13 +85,20 @@ def main():
         model_help="Path to the model VMFB (default: the one setup_demo.py downloaded)",
     )
     parser.add_argument("--gesture-control", action="store_true", help="Enable the gesture radio")
+    parser.add_argument("--radio-ui-port", type=int, metavar="PORT",
+                        help="Serve a local browser dashboard instead of printing per-frame status")
     parser.add_argument("--radio-track", action="append", type=Path, default=[],
                         help="Local audio file; repeat for a playlist. Omit for silent placeholder tracks.")
     parser.add_argument(
         "--gesture-keypoint-confidence", type=float, default=0.02,
-        help="Minimum shoulder/wrist confidence for gesture mode (default: %(default)s)",
+        help="Minimum required keypoint confidence for gesture mode (default: %(default)s)",
     )
     args = parser.parse_args()
+    if args.radio_ui_port is not None:
+        if not args.gesture_control:
+            parser.error("--radio-ui-port requires --gesture-control")
+        if not 1 <= args.radio_ui_port <= 65535:
+            parser.error("--radio-ui-port must be between 1 and 65535")
     if args.radio_track and not args.gesture_control:
         parser.error("--radio-track requires --gesture-control")
     if args.gesture_control and args.raw_yuyv:
@@ -125,11 +139,16 @@ def main():
         if args.gesture_control:
             radio = RadioPlayer(args.radio_track, GstAudio() if args.radio_track else None)
             radio.start()
-        run_video_inference_loop(
-            args, make_process_fn(runner, radio, args.gesture_keypoint_confidence),
-            "Gesture Radio" if radio is not None else "Pose Estimation",
-            fresh_frames=radio is not None,
-        )
+        ui = RadioDashboard(args.radio_ui_port) if args.radio_ui_port is not None else nullcontext()
+        with ui as dashboard:
+            if dashboard is not None:
+                print(f"Radio dashboard listening on board loopback port {dashboard.port}.", flush=True)
+            run_video_inference_loop(
+                args, make_process_fn(runner, radio, args.gesture_keypoint_confidence, dashboard=dashboard),
+                "Gesture Radio" if radio is not None else "Pose Estimation",
+                fresh_frames=radio is not None,
+                print_frame_status=dashboard is None,
+            )
     finally:
         try:
             if radio is not None:

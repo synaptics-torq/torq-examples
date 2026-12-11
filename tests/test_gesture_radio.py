@@ -1,26 +1,31 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright © 2026 Synaptics Incorporated.
 
+import json
 from unittest.mock import Mock
+from urllib.request import urlopen
 
 import pytest
 
 from pose_estimation.src.gesture_radio import GestureRecognizer, RadioPlayer
+from pose_estimation.src.radio_dashboard import RadioDashboard
 from utils.video import FrameGrabber, FrameInfo
 
 
 def pose(*, left=False, right=False, confidence=1.0, x=100):
     points = [(0, 0, 0)] * 17
     points[5], points[6] = (x, 130, 1), (x + 80, 130, 1)
-    points[9] = (x, 90 if left else 170, confidence)
-    points[10] = (x + 80, 90 if right else 170, confidence)
+    points[11], points[12] = (x, 210, 1), (x + 80, 210, 1)
+    points[9] = (x, 185 if left else 220, confidence)
+    points[10] = (x + 80, 185 if right else 220, confidence)
     return (None, 1, points)
 
 
 def transition_pose():
     points = [(0, 0, 0)] * 17
     points[5], points[6] = (100, 130, 1), (180, 130, 1)
-    points[9], points[10] = (100, 122, 1), (180, 122, 1)
+    points[11], points[12] = (100, 210, 1), (180, 210, 1)
+    points[9], points[10] = (100, 198, 1), (180, 198, 1)
     return (None, 1, points)
 
 
@@ -51,6 +56,16 @@ def test_gesture_fires_once_until_neutral(left, right, expected):
     assert session.hold(raised) == []
     session.hold(pose())
     assert session.hold(raised) == [expected]
+
+
+def test_wrist_above_hip_is_enough_even_below_shoulder():
+    session = Observations()
+    neutral = pose()
+    raised = pose(right=True)
+    assert raised[2][10][1] > raised[2][6][1]  # wrist remains below shoulder
+    assert raised[2][10][1] < raised[2][12][1]  # wrist is above hip
+    session.hold(neutral)
+    assert session.hold(raised, count=20) == ["volume up"]
 
 
 def test_brief_one_hand_before_two_does_not_change_volume():
@@ -105,6 +120,14 @@ def test_keypoint_confidence_threshold_is_configurable():
     session = Observations()
     session.recognizer = GestureRecognizer(keypoint_confidence_threshold=0.4)
     assert session.frame([pose(confidence=0.1)]) is None
+    assert not session.recognizer.pose_valid
+
+
+def test_hip_confidence_is_required_for_gesture_geometry():
+    session = Observations()
+    points = list(pose()[2])
+    points[11] = (100, 210, 0.01)
+    assert session.frame([(None, 1, points)]) is None
     assert not session.recognizer.pose_valid
 
 
@@ -182,6 +205,30 @@ def test_simulated_player_clamps_volume_and_wraps_tracks():
     for _ in range(2):
         player.apply("next track")
     assert player.label == "Track 1 | Volume 0%"
+
+
+def test_radio_dashboard_serves_latest_player_state(monkeypatch):
+    clock = Mock(return_value=100)
+    monkeypatch.setattr("pose_estimation.src.radio_dashboard.monotonic", clock)
+    player = RadioPlayer()
+    with RadioDashboard(0) as dashboard:
+        url = f"http://127.0.0.1:{dashboard.port}"
+
+        def state():
+            with urlopen(url + "/state", timeout=3) as response:
+                assert response.headers["Cache-Control"] == "no-store"
+                return json.load(response)
+
+        with urlopen(url, timeout=3) as response:
+            assert b'<progress id="volume"' in response.read()
+        assert not state()["live"]
+        player.apply("volume up")
+        dashboard.update(volume=player.volume, track=player.tracks[player.index],
+                         action="volume up", hint="Lower both wrists to hips to arm")
+        assert state() == dict(volume=60, track="Track 1", action="volume up",
+                               hint="Lower both wrists to hips to arm", live=True)
+        clock.return_value += 3
+        assert not state()["live"]
 
 
 def test_audio_backend_start_volume_eos_and_cleanup():

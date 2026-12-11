@@ -300,7 +300,9 @@ def build_video_argparser(description, default_json_results="results.json", mode
     return parser
 
 
-def run_video_inference_loop(args, process_fn, ui_title, display_ui=None, *, fresh_frames=False):
+def run_video_inference_loop(
+    args, process_fn, ui_title, display_ui=None, *, fresh_frames=False, print_frame_status=True,
+):
     """Run the main video inference loop.
 
     Args:
@@ -310,6 +312,7 @@ def run_video_inference_loop(args, process_fn, ui_title, display_ui=None, *, fre
         ui_title: title string shown in the on-screen display overlay
         fresh_frames: pass FrameInfo via the frame_info keyword and process each
             live capture at most once; incompatible with raw YUYV input
+        print_frame_status: show live per-frame status in the terminal
     """
     import sys
     import math
@@ -456,12 +459,13 @@ def run_video_inference_loop(args, process_fn, ui_title, display_ui=None, *, fre
             else:
                 annotated, frame_detections, infer_time, log_str = process_fn(bgr_frame)
 
-            if log_str != last_log_str:
-                print("\n", end="", flush=True)
-            else:
-                print("\r" + " " * 60 + "\r", end="", flush=True)
-            print(f"{frame_count} ({infer_time:.3f} ms) {log_str}", end="", flush=True)
-            last_log_str = log_str
+            if print_frame_status:
+                if log_str != last_log_str:
+                    print("\n", end="", flush=True)
+                else:
+                    print("\r" + " " * 60 + "\r", end="", flush=True)
+                print(f"{frame_count} ({infer_time:.3f} ms) {log_str}", end="", flush=True)
+                last_log_str = log_str
 
             frame_result = {"frame": frame_count, "detections": frame_detections}
             all_detections.append(frame_result)

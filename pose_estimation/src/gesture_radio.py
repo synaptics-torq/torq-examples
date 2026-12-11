@@ -35,27 +35,27 @@ class GestureRecognizer:
         points = detections[0][2]
         if len(points) != 17:
             return None
-        ls, rs, lw, rw = (points[i] for i in (5, 6, 9, 10))  # COCO anatomical sides
+        ls, rs, lh, rh, lw, rw = (points[i] for i in (5, 6, 11, 12, 9, 10))
         if any(
             len(p) != 3
             or not all(math.isfinite(v) for v in p)
             or p[2] < self._keypoint_confidence_threshold
-            for p in (ls, rs, lw, rw)
+            for p in (ls, rs, lh, rh, lw, rw)
         ):
             return None
         span = math.hypot(ls[0] - rs[0], ls[1] - rs[1])
         if span < max(4, frame_width * 0.02):
             return None
 
-        def raised(shoulder, wrist):
-            height = (shoulder[1] - wrist[1]) / span
+        def raised(hip, wrist):
+            height = (hip[1] - wrist[1]) / span
             if height >= 0.25:
                 return True
             if height <= 0.05:
                 return False
             return None  # dead band between raised and lowered
 
-        left, right = raised(ls, lw), raised(rs, rw)
+        left, right = raised(lh, lw), raised(rh, rw)
         if left is None or right is None:
             return "transition"
         if left and right:
