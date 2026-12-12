@@ -13,7 +13,7 @@ from tokenizers import Tokenizer
 
 from runner import CPU_FILES, NPU_FILES, OpusMTRunner
 from opus_mt.setup_demo import (
-    OPUS_MT_HF_REPO_MAP,
+    LANGUAGE_PAIRS,
     download_opus_mt,
     ensure_opus_mt_models,
     local_opus_mt_model_dir,
@@ -210,7 +210,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--lang",
-        choices=list(OPUS_MT_HF_REPO_MAP),
+        choices=list(LANGUAGE_PAIRS),
         default="en-es",
         help="Language pair to use when -m/--model-dir is not given (default: %(default)s)",
     )

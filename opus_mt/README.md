@@ -5,13 +5,15 @@ Text translation with [OPUS-MT](https://huggingface.co/Helsinki-NLP) (MarianMT, 
 printed as it is decoded. At start-up you choose whether the model runs on the Torq NPU or on the
 CPU, so the two can be compared on the same sentences.
 
-| `--lang` | Translation | Source model | Torq model |
-|---|---|---|---|
-| `en-es` (default) | English to Spanish | [opus-mt-en-es](https://huggingface.co/Helsinki-NLP/opus-mt-en-es) | `Synaptics/opus-mt-en-es-w8a8-torq` |
-| `en-zh` | English to Chinese (Simplified) | [opus-mt-en-zh](https://huggingface.co/Helsinki-NLP/opus-mt-en-zh) | `Synaptics/opus-mt-en-zh-w8a8-torq` |
-| `en-ja` | English to Japanese | [opus-tatoeba-en-ja](https://huggingface.co/Helsinki-NLP/opus-tatoeba-en-ja) | `Synaptics/opus-mt-en-ja-w8a8-torq` |
-| `ko-en` | Korean to English | [opus-mt-ko-en](https://huggingface.co/Helsinki-NLP/opus-mt-ko-en) | `Synaptics/opus-mt-ko-en-w8a8-torq` |
+| `--lang` | Translation | Source model |
+|---|---|---|
+| `en-es` (default) | English to Spanish | [opus-mt-en-es](https://huggingface.co/Helsinki-NLP/opus-mt-en-es) |
+| `en-zh` | English to Chinese (Simplified) | [opus-mt-en-zh](https://huggingface.co/Helsinki-NLP/opus-mt-en-zh) |
+| `en-ja` | English to Japanese | [opus-tatoeba-en-ja](https://huggingface.co/Helsinki-NLP/opus-tatoeba-en-ja) |
+| `ko-en` | Korean to English | [opus-mt-ko-en](https://huggingface.co/Helsinki-NLP/opus-mt-ko-en) |
 
+The Torq builds of all language pairs are in
+[Synaptics/opus-mt-w8a8-torq](https://huggingface.co/Synaptics/opus-mt-w8a8-torq), one folder per pair.
 The models are built for the SL2610.
 
 ## Setup
@@ -32,9 +34,10 @@ From the repo root, run:
 python setup_demos.py opus_mt
 ```
 
-This downloads the English to Spanish model to `models/Synaptics/opus-mt-en-es-w8a8-torq/`.
+This downloads the English to Spanish model to `models/Synaptics/opus-mt-w8a8-torq/en-es/`.
 To add another language pair, run for example `python setup_demo.py en-zh` from the `opus_mt`
-directory (the demo also downloads a missing model on first use).
+directory (the demo also downloads a missing pair on first use). Only the folders of the pairs you
+ask for are downloaded, about 230 MB each.
 
 By default the demo downloads the model version matching this repo's `VERSION` file (see the
 [repo README](../README.md) for the versioning scheme). To pin a specific release tag instead, use:
