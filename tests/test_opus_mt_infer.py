@@ -166,3 +166,13 @@ def test_target_language_token_goes_first_and_counts_towards_the_length(infer):
     assert np.array_equal(embeddings[0, 5], runner._token_embeddings[0])  # end-of-sentence kept
     assert bias[0, 0, 0].tolist() == [0, 0, 0, 0, 0, 0]
     assert runner.fit([1, 2, 3, 4, 5, 6, 7, 8, 0]) == [1, 2, 3, 4, 0]  # one slot left for the token
+
+
+def test_translate_decodes_with_the_target_tokenizer_when_given(infer):
+    class _Target(_FakeTokenizer):
+        def decode(self, ids, skip_special_tokens=True):
+            return " ".join(f"t{i}" for i in ids)
+
+    stats = infer.translate("One two.", _FakeRunner(), _FakeTokenizer(), None, _Target())
+
+    assert stats["text"] == "t7 t8 t9"

@@ -31,6 +31,8 @@ DEVICES = {
     "npu": ("NPU", "Torq NPU", NPU_FILES),
     "cpu": ("CPU", "ONNX Runtime on the Arm cores", CPU_FILES),
 }
+# Present when the target language has its own vocabulary: decodes the output ids.
+TARGET_TOKENIZER_FILE = "target_tokenizer.json"
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
 
@@ -61,9 +63,16 @@ def choose_device(devices: list[str], *, ask=input) -> str:
         print(f"Please enter a number from 1 to {len(devices)}.")
 
 
-def translate(text: str, runner: OpusMTRunner, tokenizer: Tokenizer, emit=None) -> dict:
-    """Translate a line sentence by sentence; ``emit`` receives the text as it is decoded."""
+def translate(
+    text: str, runner: OpusMTRunner, tokenizer: Tokenizer, emit=None, detokenizer: Tokenizer | None = None
+) -> dict:
+    """Translate a line sentence by sentence; ``emit`` receives the text as it is decoded.
+
+    ``detokenizer`` turns the output ids into text when the target language has its own
+    vocabulary (default: ``tokenizer``).
+    """
     emit = emit or (lambda piece: None)
+    detokenizer = detokenizer or tokenizer
     pieces: list[str] = []
     stats = {"total_ms": 0.0, "first_token_ms": None, "decode_ms": 0.0, "decode_tokens": 0}
     for sentence in split_sentences(text):
@@ -74,12 +83,12 @@ def translate(text: str, runner: OpusMTRunner, tokenizer: Tokenizer, emit=None) 
         prefix = shown
         for token in runner.stream(tokenizer.encode(sentence).ids):
             generated.append(token)
-            current = prefix + tokenizer.decode(generated, skip_special_tokens=True).lstrip()
+            current = prefix + detokenizer.decode(generated, skip_special_tokens=True).lstrip()
             # hold back a partial character or a rewrite of what is already on screen
             if current.startswith(shown) and not current.endswith("�"):
                 emit(current[len(shown):])
                 shown = current
-        final = prefix + tokenizer.decode(generated, skip_special_tokens=True).strip()
+        final = prefix + detokenizer.decode(generated, skip_special_tokens=True).strip()
         if final.startswith(shown):
             emit(final[len(shown):])
         pieces.append(final)
@@ -92,14 +101,16 @@ def translate(text: str, runner: OpusMTRunner, tokenizer: Tokenizer, emit=None) 
     return stats
 
 
-def _print_translation(text: str, runner: OpusMTRunner, tokenizer: Tokenizer) -> None:
+def _print_translation(
+    text: str, runner: OpusMTRunner, tokenizer: Tokenizer, detokenizer: Tokenizer | None = None
+) -> None:
     def emit(piece: str) -> None:
         sys.stdout.write(piece)
         sys.stdout.flush()
 
     sys.stdout.write(GREEN)
     try:
-        stats = translate(text, runner, tokenizer, emit)
+        stats = translate(text, runner, tokenizer, emit, detokenizer)
     finally:
         sys.stdout.write(RESET + "\n")
     tps = stats["decode_tokens"] / stats["decode_ms"] * 1000 if stats["decode_ms"] > 0 else 0
@@ -155,12 +166,14 @@ def main(args: argparse.Namespace):
         sys.exit(f"The {DEVICES[device][0]} models are missing from {args.model_dir}")
 
     tokenizer = Tokenizer.from_file(str(Path(args.model_dir) / "tokenizer.json"))
+    target_tokenizer = Path(args.model_dir) / TARGET_TOKENIZER_FILE
+    detokenizer = Tokenizer.from_file(str(target_tokenizer)) if target_tokenizer.is_file() else tokenizer
     session = Session(args)
     try:
         session.load(device)
         if args.text:
             for text in args.text:
-                _print_translation(text, session.runner, tokenizer)
+                _print_translation(text, session.runner, tokenizer, detokenizer)
             return
         if interactive:
             cfg = session.runner.config
@@ -183,7 +196,7 @@ def main(args: argparse.Namespace):
                 else:
                     print(f"The {DEVICES[line[1:]][0]} models are missing from {args.model_dir}")
                 continue
-            _print_translation(line, session.runner, tokenizer)
+            _print_translation(line, session.runner, tokenizer, detokenizer)
     except KeyboardInterrupt:
         logger.info("Stopped by user.")
     finally:

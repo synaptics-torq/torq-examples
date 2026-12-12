@@ -15,7 +15,7 @@ logger = logging.getLogger("opus_mt.setup")
 
 # One repo holds every language pair, each in its own folder (en-es/, en-zh/, ...).
 OPUS_MT_HF_REPO: Final[str] = "Synaptics/opus-mt-w8a8-torq"
-LANGUAGE_PAIRS: Final[tuple[str, ...]] = ("en-es", "en-zh", "en-ja", "ko-en")
+LANGUAGE_PAIRS: Final[tuple[str, ...]] = ("en-es", "en-zh", "en-ja", "en-ko", "ko-en")
 OPUS_MT_HF_REPO_MAP: Final[dict[str, str]] = {pair: OPUS_MT_HF_REPO for pair in LANGUAGE_PAIRS}
 _DEFAULT_MODELS: Final[list[str]] = ["en-es"]
 # encoder/decoder.vmfb run on the NPU; encoder/decoder.onnx are the same graphs for the CPU option.
@@ -29,17 +29,27 @@ _OPUS_MT_REQUIRED_FILES: Final[tuple[str, ...]] = (
     "tokenizer.json",
     "opus_mt.json",
 )
+# A model whose two languages have separate vocabularies also ships a tokenizer for its output.
+_PAIR_EXTRA_FILES: Final[dict[str, tuple[str, ...]]] = {
+    "en-ko": ("target_tokenizer.json",),
+}
 _REPO_DIR_NAME: Final[str] = OPUS_MT_HF_REPO.split("/")[-1]
 
 
-def _has_opus_mt_files(model_dir: Path) -> bool:
-    """True when ``model_dir`` holds one complete model (a language-pair folder)."""
-    return all((Path(model_dir) / filename).exists() for filename in _OPUS_MT_REQUIRED_FILES)
+def _pair_files(pair: str) -> tuple[str, ...]:
+    """File names inside the folder of ``pair``."""
+    return _OPUS_MT_REQUIRED_FILES + _PAIR_EXTRA_FILES.get(pair, ())
+
+
+def _has_opus_mt_files(model_dir: Path, pair: str | None = None) -> bool:
+    """True when ``model_dir`` holds one complete model (the folder of ``pair``, if given)."""
+    filenames = _pair_files(pair) if pair else _OPUS_MT_REQUIRED_FILES
+    return all((Path(model_dir) / filename).exists() for filename in filenames)
 
 
 def installed_pairs(repo_dir: str | Path) -> list[str]:
     """Language pairs whose folder under ``repo_dir`` is complete."""
-    return [pair for pair in LANGUAGE_PAIRS if _has_opus_mt_files(Path(repo_dir) / pair)]
+    return [pair for pair in LANGUAGE_PAIRS if _has_opus_mt_files(Path(repo_dir) / pair, pair)]
 
 
 def _tracked_pairs(repo_dir: Path) -> set[str]:
@@ -49,28 +59,30 @@ def _tracked_pairs(repo_dir: Path) -> set[str]:
     return (tracked | set(installed_pairs(repo_dir))) & set(LANGUAGE_PAIRS)
 
 
-def _callbacks(pairs: list[str]):
+def _callbacks(pairs: list[str], repo_dir: str | Path | None = None):
     """The ``files_present`` / ``download`` pair for the shared setup helpers.
 
-    In the built-in repo they work on the folders of ``pairs`` (plus every pair that is already
-    there, so adding a pair never drops another one from the manifest). Any other repo is taken
-    to hold a single model at its root.
+    In the built-in repo they work on the folders of ``pairs`` plus every pair that is already
+    installed in ``repo_dir``, so adding a pair never drops another one. The installed pairs are
+    noted here, up front: a refresh to a moved tag may clear the directory (and its manifest)
+    before ``download`` runs. Any other repo is taken to hold a single model at its root.
     """
     wanted = list(dict.fromkeys(pairs))
+    installed = _tracked_pairs(Path(repo_dir)) if repo_dir is not None else set()
 
     def files_present(model_dir: Path) -> bool:
         model_dir = Path(model_dir)
         if model_dir.name != _REPO_DIR_NAME:
             return _has_opus_mt_files(model_dir)
-        return all(_has_opus_mt_files(model_dir / pair) for pair in wanted)
+        return all(_has_opus_mt_files(model_dir / pair, pair) for pair in wanted)
 
     def download(repo_id: str, base_dir: Path, *, revision: str | None = None) -> list[str]:
         if repo_id != OPUS_MT_HF_REPO:
             filenames = list(_OPUS_MT_REQUIRED_FILES)
         else:
             repo_dir = Path(base_dir) / repo_id
-            keep = sorted(_tracked_pairs(repo_dir) - set(wanted))
-            filenames = [f"{pair}/{name}" for pair in wanted + keep for name in _OPUS_MT_REQUIRED_FILES]
+            keep = sorted((installed | _tracked_pairs(repo_dir)) - set(wanted))
+            filenames = [f"{pair}/{name}" for pair in wanted + keep for name in _pair_files(pair)]
         for filename in filenames:
             download_from_hf(repo_id, filename, base_dir=base_dir, revision=revision)
         return filenames
@@ -99,7 +111,8 @@ def download_opus_mt(
     """
     if models is None:
         models = _DEFAULT_MODELS
-    files_present, download = _callbacks(_pairs_of(models))
+    repo_dir = Path(base_dir if base_dir is not None else default_models_dir()) / OPUS_MT_HF_REPO
+    files_present, download = _callbacks(_pairs_of(models), repo_dir)
     result = download_models(
         OPUS_MT_HF_REPO_MAP,
         models,
@@ -127,12 +140,11 @@ def local_opus_mt_model_dir(
         base_dir = default_models_dir()
     base_dir = Path(base_dir)
     if model is not None and model not in LANGUAGE_PAIRS:
-        candidates = [base_dir / resolve_repo_id(model, OPUS_MT_HF_REPO_MAP)]
-    else:
-        pairs = [model] if model is not None else list(LANGUAGE_PAIRS)
-        candidates = [base_dir / OPUS_MT_HF_REPO / pair for pair in pairs]
-    for model_dir in candidates:
-        if _has_opus_mt_files(model_dir):
+        model_dir = base_dir / resolve_repo_id(model, OPUS_MT_HF_REPO_MAP)
+        return model_dir if _has_opus_mt_files(model_dir) else None
+    for pair in [model] if model is not None else list(LANGUAGE_PAIRS):
+        model_dir = base_dir / OPUS_MT_HF_REPO / pair
+        if _has_opus_mt_files(model_dir, pair):
             return model_dir
     return None
 
@@ -151,7 +163,9 @@ def ensure_opus_mt_models(
     """
     model_dir = Path(model_dir)
     in_repo = model_dir.name in LANGUAGE_PAIRS and model_dir.parent.name == _REPO_DIR_NAME
-    files_present, download = _callbacks([model_dir.name] if in_repo else [])
+    files_present, download = _callbacks(
+        [model_dir.name] if in_repo else [], model_dir.parent if in_repo else None
+    )
     ensure_demo_models(
         model_dir.parent if in_repo else model_dir,
         refresh=refresh,
@@ -169,7 +183,7 @@ def setup_opus_mt(
     """Set up the OPUS-MT demo (check requirements, then download/refresh)."""
     if models is None:
         models = _DEFAULT_MODELS
-    files_present, download = _callbacks(_pairs_of(models))
+    files_present, download = _callbacks(_pairs_of(models), default_models_dir() / OPUS_MT_HF_REPO)
     return setup_demo(
         OPUS_MT_HF_REPO_MAP,
         models,

@@ -1,16 +1,20 @@
 # OPUS-MT Translation Demo
 
 Text translation with [OPUS-MT](https://huggingface.co/Helsinki-NLP) (MarianMT, 6 encoder +
-6 decoder layers, about 77M parameters, Apache-2.0) using Torq VMFB models. The translation is
+6 decoder layers) using Torq VMFB models. The translation is
 printed as it is decoded. At start-up you choose whether the model runs on the Torq NPU or on the
 CPU, so the two can be compared on the same sentences.
 
-| `--lang` | Translation | Source model |
-|---|---|---|
-| `en-es` (default) | English to Spanish | [opus-mt-en-es](https://huggingface.co/Helsinki-NLP/opus-mt-en-es) |
-| `en-zh` | English to Chinese (Simplified) | [opus-mt-en-zh](https://huggingface.co/Helsinki-NLP/opus-mt-en-zh) |
-| `en-ja` | English to Japanese | [opus-tatoeba-en-ja](https://huggingface.co/Helsinki-NLP/opus-tatoeba-en-ja) |
-| `ko-en` | Korean to English | [opus-mt-ko-en](https://huggingface.co/Helsinki-NLP/opus-mt-ko-en) |
+| `--lang` | Translation | Source model | Parameters |
+|---|---|---|---|
+| `en-es` (default) | English to Spanish | [opus-mt-en-es](https://huggingface.co/Helsinki-NLP/opus-mt-en-es) | 77M (base) |
+| `en-zh` | English to Chinese (Simplified) | [opus-mt-en-zh](https://huggingface.co/Helsinki-NLP/opus-mt-en-zh) | 77M (base) |
+| `en-ja` | English to Japanese | [opus-tatoeba-en-ja](https://huggingface.co/Helsinki-NLP/opus-tatoeba-en-ja) | 77M (base) |
+| `en-ko` | English to Korean | [opus-mt-tc-big-en-ko](https://huggingface.co/Helsinki-NLP/opus-mt-tc-big-en-ko) | 209M (big) |
+| `ko-en` | Korean to English | [opus-mt-ko-en](https://huggingface.co/Helsinki-NLP/opus-mt-ko-en) | 77M (base) |
+
+English to Korean uses the big model because there is no base one; it is licensed under CC-BY-4.0, the
+others under Apache-2.0.
 
 The Torq builds of all language pairs are in
 [Synaptics/opus-mt-w8a8-torq](https://huggingface.co/Synaptics/opus-mt-w8a8-torq), one folder per pair.
@@ -37,7 +41,7 @@ python setup_demos.py opus_mt
 This downloads the English to Spanish model to `models/Synaptics/opus-mt-w8a8-torq/en-es/`.
 To add another language pair, run for example `python setup_demo.py en-zh` from the `opus_mt`
 directory (the demo also downloads a missing pair on first use). Only the folders of the pairs you
-ask for are downloaded, about 230 MB each.
+ask for are downloaded, about 230 MB each (475 MB for `en-ko`).
 
 By default the demo downloads the model version matching this repo's `VERSION` file (see the
 [repo README](../README.md) for the versioning scheme). To pin a specific release tag instead, use:
@@ -70,7 +74,7 @@ La reunión se ha trasladado al próximo martes a las tres de la tarde.
   (364 ms, TTFT: 46 ms, 47.1 tok/s, NPU)
 ```
 
-- `--lang en-zh`, `--lang en-ja` or `--lang ko-en` selects another language pair.
+- `--lang en-zh`, `--lang en-ja`, `--lang en-ko` or `--lang ko-en` selects another language pair.
 - `--device npu` or `--device cpu` skips the question.
 - Sentences given on the command line are translated and the demo exits:
   `python src/infer.py --device npu "Where is the nearest train station?"`
@@ -92,7 +96,7 @@ Run `python src/infer.py -h` to see all available inference options.
 | Token and position embedding lookup | CPU | `token_embeddings.npy`, `position_embeddings.npy` |
 | Encoder | NPU | `encoder.vmfb`: one pass per sentence over 64 source tokens (shorter input is padded, longer input is truncated); outputs the cross-attention keys and values of every decoder layer |
 | Decoder step | NPU | `decoder.vmfb`: one target token per call; the attention caches stay on the device between calls |
-| Token pick (greedy), detokenizer | CPU | |
+| Token pick (greedy), detokenizer | CPU | `en-ko` has separate English and Korean vocabularies; its output is decoded with `target_tokenizer.json` |
 
 Both networks are W8A8: 8-bit integer weights, and activations quantized to 8 bits at run time
 (dynamic quantization, no calibration data). They run entirely on the NPU.
@@ -103,23 +107,26 @@ and the embedding lookup and token pick are unchanged.
 ## Performance
 
 SL2610, greedy decoding, medians over 200 sentences per language pair (100 from the Tatoeba test
-set, 100 from FLORES-200 devtest). All four models have the same size and measure the same:
+set, 100 from FLORES-200 devtest). The four base models measure the same:
 
 | | NPU | CPU (same graphs, 2 threads) |
 |---|---|---|
-| Time to first token | 46 ms | 220 ms |
-| Decode rate | 48 tok/s | 32 tok/s |
+| Base models: time to first token | 46 ms | 220 ms |
+| Base models: decode rate | 48 tok/s | 32 tok/s |
+| Big model (`en-ko`): time to first token | 116 ms | 485 ms |
+| Big model (`en-ko`): decode rate | 24 tok/s | 19 tok/s |
 
 The NPU time to first token does not depend on the sentence length, because the encoder always
 runs on 64 tokens. The CPU column runs those same fixed-size graphs; a CPU graph without padding
 reaches the first token sooner on short sentences.
 
-BLEU on the same sentences, Tatoeba / FLORES (Chinese with the `zh` tokenizer, Japanese at
-character level):
+BLEU on the same sentences, Tatoeba / FLORES (Chinese with the `zh` tokenizer, Japanese and Korean
+at character level):
 
 | | NPU | CPU (same graphs) | fp32 model |
 |---|---|---|---|
 | English to Spanish | 54.7 / 27.2 | 54.7 / 28.6 | 54.1 / 28.1 |
 | English to Chinese | 38.8 / 29.8 | 37.9 / 31.0 | 36.9 / 30.1 |
 | English to Japanese | 26.7 / 26.5 | 26.7 / 28.4 | 25.6 / 27.6 |
+| English to Korean | 36.7 / 42.0 | 36.5 / 41.4 | 36.5 / 42.3 |
 | Korean to English | 33.0 / 17.2 | 33.4 / 18.0 | 33.6 / 18.1 |

@@ -154,7 +154,18 @@ def test_moonshine_incomplete_dir_returns_none(tmp_path):
 
 
 def _opus_mt_pair_files(pair, names=None):
-    return [f"{pair}/{name}" for name in (names or opus_mt_setup._OPUS_MT_REQUIRED_FILES)]
+    return [f"{pair}/{name}" for name in (names or opus_mt_setup._pair_files(pair))]
+
+
+def test_opus_mt_separate_vocabulary_pair_needs_its_target_tokenizer(tmp_path):
+    repo_dir = _make_dir(
+        tmp_path,
+        opus_mt_setup.OPUS_MT_HF_REPO,
+        _opus_mt_pair_files("en-ko", opus_mt_setup._OPUS_MT_REQUIRED_FILES),
+    )
+    assert opus_mt_setup.local_opus_mt_model_dir("en-ko", base_dir=tmp_path) is None
+    (repo_dir / "en-ko" / "target_tokenizer.json").write_text("{}")
+    assert opus_mt_setup.local_opus_mt_model_dir("en-ko", base_dir=tmp_path) == repo_dir / "en-ko"
 
 
 def test_opus_mt_default_returns_the_first_complete_language_pair(tmp_path):

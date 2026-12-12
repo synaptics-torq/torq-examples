@@ -1738,11 +1738,12 @@ def test_inference_redownloads_truncated_file(tmp_path, caplog):
 # ── opus_mt: several language pairs in one repo ───────────────────────────────
 
 
-def _setup_opus_mt(base_dir, models):
+def _setup_opus_mt(base_dir, models, revision=_REVISION):
     with (
         mock.patch.object(model_setup, "default_models_dir", return_value=base_dir),
+        mock.patch.object(opus_mt_setup, "default_models_dir", return_value=base_dir),
         mock.patch.object(model_setup, "check_requirements"),
-        mock.patch.object(model_setup, "get_hf_revision", return_value=_REVISION),
+        mock.patch.object(model_setup, "get_hf_revision", return_value=revision),
         mock.patch.object(opus_mt_setup, "download_from_hf", side_effect=_fake_download(base_dir)) as dl,
     ):
         opus_mt_setup.setup_opus_mt(models)
@@ -1753,7 +1754,7 @@ def test_opus_mt_setup_downloads_only_the_requested_language_pair(tmp_path):
     requested = _setup_opus_mt(tmp_path, ["en-zh"])
 
     repo_dir = tmp_path / opus_mt_setup.OPUS_MT_HF_REPO
-    expected = sorted(f"en-zh/{name}" for name in opus_mt_setup._OPUS_MT_REQUIRED_FILES)
+    expected = sorted(f"en-zh/{name}" for name in opus_mt_setup._pair_files("en-zh"))
     assert sorted(requested) == expected
     assert _manifest(repo_dir)["files"] == expected
     assert _manifest(repo_dir)["version"] == _EXAMPLES_VERSION
@@ -1768,3 +1769,16 @@ def test_opus_mt_setup_adding_a_pair_keeps_the_installed_one_tracked(tmp_path):
     tracked = {name.split("/")[0] for name in _manifest(repo_dir)["files"]}
     assert tracked == {"en-es", "ko-en"}
     assert opus_mt_setup.installed_pairs(repo_dir) == ["en-es", "ko-en"]
+
+
+def test_opus_mt_setup_restores_installed_pairs_when_the_tag_moved(tmp_path):
+    _setup_opus_mt(tmp_path, ["en-es"])
+    # The tag now points to another commit and there are no per-file hashes, so the refresh
+    # clears the directory before downloading: the installed pair must come back too.
+    requested = _setup_opus_mt(tmp_path, ["ko-en"], revision="def456")
+
+    repo_dir = tmp_path / opus_mt_setup.OPUS_MT_HF_REPO
+    assert {name.split("/")[0] for name in requested} == {"en-es", "ko-en"}
+    assert opus_mt_setup.installed_pairs(repo_dir) == ["en-es", "ko-en"]
+    assert {name.split("/")[0] for name in _manifest(repo_dir)["files"]} == {"en-es", "ko-en"}
+    assert _manifest(repo_dir)["revision"] == "def456"
