@@ -3,6 +3,7 @@
 
 import argparse
 import logging
+import math
 import re
 import sys
 from pathlib import Path
@@ -34,11 +35,63 @@ DEVICES = {
 # Present when the target language has its own vocabulary: decodes the output ids.
 TARGET_TOKENIZER_FILE = "target_tokenizer.json"
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+_CLAUSE_END = re.compile(r"(?<=[,;:，、；：])\s+|(?<=[—–])\s*")
 
 
 def split_sentences(text: str) -> list[str]:
     """The model translates one sentence at a time; split a line at sentence ends."""
     return [s for s in (part.strip() for part in _SENTENCE_END.split(text)) if s]
+
+
+def split_long_sentence(sentence: str, count_tokens, limit: int) -> list[str]:
+    """Split a sentence that does not fit in one encoder pass into parts that do.
+
+    ``count_tokens(text)`` is the number of source tokens of ``text``; every part has at most
+    ``limit``. Parts end at clause boundaries (comma, semicolon, colon, dash) where possible and
+    are kept about the same length; a clause that is too long by itself is split between words.
+    """
+    total = count_tokens(sentence)
+    if total <= limit:
+        return [sentence]
+    clauses: list[str] = []
+    for clause in (c.strip() for c in _CLAUSE_END.split(sentence)):
+        if not clause:
+            continue
+        if count_tokens(clause) <= limit:
+            clauses.append(clause)
+            continue
+        group = ""
+        for word in clause.split():
+            longer = f"{group} {word}".strip()
+            if group and count_tokens(longer) > limit:
+                clauses.append(group)
+                group = word
+            else:
+                group = longer
+        clauses.append(group)
+    target = total / math.ceil(total / limit)
+    parts: list[str] = []
+    current = ""
+    for clause in clauses:
+        longer = f"{current} {clause}".strip()
+        if current and count_tokens(longer) > limit:
+            parts.append(current)
+            current = clause
+        else:
+            current = longer
+        if count_tokens(current) >= target:
+            parts.append(current)
+            current = ""
+    if current:
+        parts.append(current)
+    return parts
+
+
+def _joiner(previous: str) -> str:
+    """Parts are joined with a space, except after Chinese or Japanese text."""
+    last = ord(previous[-1]) if previous else 0
+    cjk = 0x3000 <= last <= 0x30FF or 0x4E00 <= last <= 0x9FFF or 0xFF00 <= last <= 0xFFEF
+    return "" if cjk else " "
 
 
 def available_devices(model_dir: str | Path) -> list[str]:
@@ -68,24 +121,37 @@ def translate(
 ) -> dict:
     """Translate a line sentence by sentence; ``emit`` receives the text as it is decoded.
 
-    ``detokenizer`` turns the output ids into text when the target language has its own
-    vocabulary (default: ``tokenizer``).
+    A sentence longer than the encoder is translated in several parts (see
+    :func:`split_long_sentence`), so nothing is dropped. ``detokenizer`` turns the output ids
+    into text when the target language has its own vocabulary (default: ``tokenizer``).
     """
     emit = emit or (lambda piece: None)
     detokenizer = detokenizer or tokenizer
     pieces: list[str] = []
-    stats = {"total_ms": 0.0, "first_token_ms": None, "decode_ms": 0.0, "decode_tokens": 0}
-    for sentence in split_sentences(text):
+    stats = {
+        "total_ms": 0.0, "first_token_ms": None, "decode_ms": 0.0, "decode_tokens": 0,
+        "parts": 0, "cut": False,
+    }
+
+    def count_tokens(part: str) -> int:
+        return len(tokenizer.encode(part).ids)
+
+    parts = [
+        part
+        for sentence in split_sentences(text)
+        for part in split_long_sentence(sentence, count_tokens, runner.source_room)
+    ]
+    for part in parts:
         generated: list[int] = []
-        shown = " " if pieces else ""
+        shown = _joiner(pieces[-1]) if pieces else ""
         if shown:
             emit(shown)
         prefix = shown
-        for token in runner.stream(tokenizer.encode(sentence).ids):
+        for token in runner.stream(tokenizer.encode(part).ids):
             generated.append(token)
             current = prefix + detokenizer.decode(generated, skip_special_tokens=True).lstrip()
             # hold back a partial character or a rewrite of what is already on screen
-            if current.startswith(shown) and not current.endswith("�"):
+            if current.startswith(shown) and not current.endswith("\ufffd"):
                 emit(current[len(shown):])
                 shown = current
         final = prefix + detokenizer.decode(generated, skip_special_tokens=True).strip()
@@ -97,6 +163,8 @@ def translate(
         stats["total_ms"] += runner.last_infer_time
         stats["decode_ms"] += runner.last_infer_time - runner.time_to_first_token
         stats["decode_tokens"] += max(0, runner.generated_tokens - 1)
+        stats["parts"] += 1
+        stats["cut"] = stats["cut"] or runner.output_cut
     stats["text"] = "".join(pieces)
     return stats
 
@@ -118,6 +186,8 @@ def _print_translation(
         f"  ({stats['total_ms']:.0f} ms, TTFT: {stats['first_token_ms'] or 0:.0f} ms, "
         f"{tps:.1f} tok/s, {DEVICES[runner.device][0]})"
     )
+    if stats["cut"]:
+        print("  Note: a part of the translation reached the output length limit and was cut.")
 
 
 class Session:

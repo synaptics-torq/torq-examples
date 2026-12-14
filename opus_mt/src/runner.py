@@ -171,6 +171,7 @@ class OpusMTRunner:
         self._position_embeddings = _load_table(model_dir / "position_embeddings.npy").astype(float_dtype, copy=False)
         self._prefix: list[int] = self._language_prefix(self.config)
         self._n_tokens_gen: int = 0
+        self._output_cut: bool = False
         self._last_infer_ns: int = 0
         self._time_to_first_token_ns: int = 0
         self._logger.info("Loaded OPUS-MT models from '%s' (%s)", model_dir, device)
@@ -204,9 +205,19 @@ class OpusMTRunner:
         """Decoder steps of the last translation (the end-of-sentence step included)."""
         return self._n_tokens_gen
 
+    @property
+    def source_room(self) -> int:
+        """Source tokens (end-of-sentence included) that fit in one encoder pass."""
+        return self.max_src_tokens - len(self._prefix)
+
+    @property
+    def output_cut(self) -> bool:
+        """True when the last translation reached the decoder length before the end of the sentence."""
+        return self._output_cut
+
     def fit(self, token_ids: list[int]) -> list[int]:
         """Truncate a tokenized sentence to the encoder length, keeping the end-of-sentence token."""
-        limit = self.max_src_tokens - len(self._prefix)
+        limit = self.source_room
         if len(token_ids) > limit:
             self._logger.debug("Truncating input from %d to %d tokens", len(token_ids), limit)
             token_ids = token_ids[: limit - 1] + [self.eos_token_id]
@@ -219,6 +230,7 @@ class OpusMTRunner:
         limit = self.max_src_tokens
         max_tokens = min(max_tokens or int(cfg["max_tgt_tokens"]), int(cfg["max_tgt_tokens"]))
         self._n_tokens_gen = 0
+        self._output_cut = False
         start_ns = perf_counter_ns()
 
         token_ids = self._prefix + self.fit(list(token_ids))
@@ -245,4 +257,6 @@ class OpusMTRunner:
             if token == eos:
                 break
             yield token
+        else:
+            self._output_cut = True
         self._last_infer_ns = perf_counter_ns() - start_ns

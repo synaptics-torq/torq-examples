@@ -43,6 +43,8 @@ class _FakeRunner:
     time_to_first_token = 10.0
     last_infer_time = 40.0
     generated_tokens = 4
+    source_room = 64
+    output_cut = False
 
     def __init__(self):
         self.inputs = []
@@ -129,6 +131,7 @@ def _make_runner(infer, *, max_src=6, vocab=12, width=4, prefix_token=None):
     runner._position_embeddings = np.ones((8, width), np.float32)
     runner._prefix = runner._language_prefix(runner.config)
     runner._n_tokens_gen = runner._last_infer_ns = runner._time_to_first_token_ns = 0
+    runner._output_cut = False
     return runner
 
 
@@ -176,3 +179,65 @@ def test_translate_decodes_with_the_target_tokenizer_when_given(infer):
     stats = infer.translate("One two.", _FakeRunner(), _FakeTokenizer(), None, _Target())
 
     assert stats["text"] == "t7 t8 t9"
+
+
+def _words(text):
+    return len(text.split())
+
+
+def test_split_long_sentence_keeps_a_sentence_that_fits(infer):
+    assert infer.split_long_sentence("one two three", _words, 5) == ["one two three"]
+
+
+def test_split_long_sentence_breaks_at_clause_ends_into_even_parts(infer):
+    sentence = "a b c, d e f g; h i—j k l m n, o p q r."
+
+    parts = infer.split_long_sentence(sentence, _words, 8)
+
+    assert parts == ["a b c, d e f g;", "h i— j k l m n,", "o p q r."]
+    assert all(_words(part) <= 8 for part in parts)
+    assert " ".join(parts).split() == sentence.replace("—", "— ").split()  # nothing lost
+
+
+def test_split_long_sentence_splits_a_long_clause_between_words(infer):
+    parts = infer.split_long_sentence("a b c d e f g h i j", _words, 4)
+
+    assert all(_words(part) <= 4 for part in parts)
+    assert " ".join(parts) == "a b c d e f g h i j"
+
+
+def test_translate_runs_every_part_of_a_sentence_longer_than_the_encoder(infer):
+    runner = _FakeRunner()
+    runner.source_room = 4  # the fake tokenizer yields one id per word plus end-of-sentence
+
+    stats = infer.translate("one two three, four five six, seven eight.", runner, _FakeTokenizer())
+
+    assert len(runner.inputs) == 3
+    assert all(len(ids) <= 4 for ids in runner.inputs)
+    assert stats["parts"] == 3
+    assert stats["text"] == "w7 w8 w9 w7 w8 w9 w7 w8 w9"
+
+
+def test_translate_reports_an_output_that_was_cut(infer):
+    runner = _FakeRunner()
+    runner.output_cut = True
+
+    assert infer.translate("One.", runner, _FakeTokenizer())["cut"] is True
+
+
+def test_parts_are_joined_without_a_space_after_chinese_or_japanese(infer):
+    assert infer._joiner("en la nube.") == " "
+    assert infer._joiner("云端。") == ""
+    assert infer._joiner("した") == ""
+    assert infer._joiner("했다.") == " "
+
+
+def test_stream_flags_an_output_that_reaches_the_decoder_length(infer):
+    cut = _make_runner(infer)
+    cut.config["max_tgt_tokens"] = 2  # the fake decoder needs three steps to finish
+    assert list(cut.stream([3, 4, 0])) == [5, 6]
+    assert cut.output_cut is True
+
+    complete = _make_runner(infer)
+    assert list(complete.stream([3, 4, 0])) == [5, 6]
+    assert complete.output_cut is False

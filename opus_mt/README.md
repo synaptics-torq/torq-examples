@@ -71,7 +71,7 @@ English to Spanish translation.
 Type a sentence in English and press Enter. :npu / :cpu switch device, Ctrl+D exits.
 > The meeting has been moved to next Tuesday at three in the afternoon.
 La reunión se ha trasladado al próximo martes a las tres de la tarde.
-  (364 ms, TTFT: 46 ms, 47.1 tok/s, NPU)
+  (390 ms, TTFT: 50 ms, 44.2 tok/s, NPU)
 ```
 
 - `--lang en-zh`, `--lang en-ja`, `--lang en-ko` or `--lang ko-en` selects another language pair.
@@ -92,14 +92,22 @@ Run `python src/infer.py -h` to see all available inference options.
 
 | Stage | Where | Notes |
 |---|---|---|
-| Tokenizer, sentence splitting | CPU | `tokenizer.json`; a line is translated one sentence at a time. The Chinese model gets its target-language token (`>>cmn_Hans<<`, set in `opus_mt.json`) in front of every sentence |
+| Tokenizer, sentence splitting | CPU | `tokenizer.json`; a line is translated one sentence at a time, and a sentence longer than 64 tokens in several parts (see below). The Chinese model gets its target-language token (`>>cmn_Hans<<`, set in `opus_mt.json`) in front of every sentence |
 | Token and position embedding lookup | CPU | `token_embeddings.npy`, `position_embeddings.npy` |
-| Encoder | NPU | `encoder.vmfb`: one pass per sentence over 64 source tokens (shorter input is padded, longer input is truncated); outputs the cross-attention keys and values of every decoder layer |
-| Decoder step | NPU | `decoder.vmfb`: one target token per call; the attention caches stay on the device between calls |
+| Encoder | NPU | `encoder.vmfb`: one pass over 64 source tokens (shorter input is padded); outputs the cross-attention keys and values of every decoder layer |
+| Decoder step | NPU | `decoder.vmfb`: one target token per call, up to 128 per pass; the attention caches stay on the device between calls |
 | Token pick (greedy), detokenizer | CPU | `en-ko` has separate English and Korean vocabularies; its output is decoded with `target_tokenizer.json` |
 
 Both networks are W8A8: 8-bit integer weights, and activations quantized to 8 bits at run time
 (dynamic quantization, no calibration data). They run entirely on the NPU.
+
+### Long sentences
+
+The encoder takes 64 tokens, so a longer sentence is split into parts that fit, at clause boundaries
+(comma, semicolon, colon, dash) and of about equal length, and the parts are translated one after
+the other. Nothing is dropped, but each part is translated without the rest of the sentence, so the
+wording at the joins can be less natural than in a single pass. If a part produces more than 128
+output tokens, its translation is cut there and the demo prints a note.
 
 With `--device cpu` the same two graphs (`encoder.onnx`, `decoder.onnx`) run in ONNX Runtime,
 and the embedding lookup and token pick are unchanged.
@@ -111,10 +119,10 @@ set, 100 from FLORES-200 devtest). The four base models measure the same:
 
 | | NPU | CPU (same graphs, 2 threads) |
 |---|---|---|
-| Base models: time to first token | 46 ms | 220 ms |
-| Base models: decode rate | 48 tok/s | 32 tok/s |
-| Big model (`en-ko`): time to first token | 116 ms | 485 ms |
-| Big model (`en-ko`): decode rate | 24 tok/s | 19 tok/s |
+| Base models: time to first token | 50 ms | 230 ms |
+| Base models: decode rate | 44 tok/s | 27 tok/s |
+| Big model (`en-ko`): time to first token | 122 ms | 494 ms |
+| Big model (`en-ko`): decode rate | 23 tok/s | 17 tok/s |
 
 The NPU time to first token does not depend on the sentence length, because the encoder always
 runs on 64 tokens. The CPU column runs those same fixed-size graphs; a CPU graph without padding
@@ -125,8 +133,8 @@ at character level):
 
 | | NPU | CPU (same graphs) | fp32 model |
 |---|---|---|---|
-| English to Spanish | 54.7 / 27.2 | 54.7 / 28.6 | 54.1 / 28.1 |
+| English to Spanish | 54.7 / 27.3 | 54.7 / 28.7 | 54.1 / 28.1 |
 | English to Chinese | 38.8 / 29.8 | 37.9 / 31.0 | 36.9 / 30.1 |
-| English to Japanese | 26.7 / 26.5 | 26.7 / 28.4 | 25.6 / 27.6 |
+| English to Japanese | 26.7 / 26.7 | 26.7 / 28.6 | 25.6 / 27.6 |
 | English to Korean | 36.7 / 42.0 | 36.5 / 41.4 | 36.5 / 42.3 |
 | Korean to English | 33.0 / 17.2 | 33.4 / 18.0 | 33.6 / 18.1 |
