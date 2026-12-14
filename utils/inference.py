@@ -147,8 +147,8 @@ class ManagedSelfAttnCacheRunner(BaseManagedCacheRunner):
 
         Cache layout          Input                  Output
         Legacy full-cache     [1, 2*H, 1024, D]  ->   [1, 2*H, 1024, D]
-        Read-only global      [1, 1024, 2*H, D]  ->   [1, T, 2*H, D]
-        Read-only ring        [1, 511, 2*H, D]   ->   [1, T, 2*H, D]
+        Time-major read-only  [1, 1024, 2*H, D]  ->   [1, T, 2*H, D]
+        Head-major read-only  [1, 2*H, 1024, D]  ->   [1, 2*H, T, D]
 
     The caller supplies absolute start position p via input ``position_idx``;
     this runner reads it, rather than maintaining its own token counter. For

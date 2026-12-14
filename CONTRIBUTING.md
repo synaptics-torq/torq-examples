@@ -49,7 +49,7 @@ The info file is used by the test framework to run appropriate tests for the exa
 
 ## Managed decoder caches
 
-Read-only KV exports must share a rows axis and non-row dimensions, with at least one global cache output shorter than its input to identify the layout and global context capacity. Shorter KV inputs are sliding-layer rings: the runner writes absolute position `p` to slot `p % capacity`, and the exported attention mask must use the same slot order. Non-KV states must be distinguishable by their non-row dimensions or rank; full-size state outputs replace their inputs. Shape detection relies on this export layout contract.
+Read-only KV exports must share a rows axis and non-row dimensions. Time-major caches use axis 1 and head-major caches use axis 2. A global output with a symbolic or shorter row dimension identifies the layout and context capacity. Shorter KV inputs are sliding-layer rings. The runner writes absolute position `p` to slot `p % capacity`, and the exported attention mask must use the same slot order. Non-KV states must be distinguishable by their non-row dimensions or rank. Full-size state outputs replace their inputs.
 
 Dynamic batched prefill reads `torq.batch_sizes` from the loaded VMFB entry point's reflection and partitions prompts using the largest supported chunk that fits the remaining tokens. Runtime metadata reports dynamic dimensions as `None`. The same function and cache objects serve prefill and decode. Setup and refresh exclude fixed-size prefill companions. `--no-batch-prefill` selects size 1.
 

@@ -204,12 +204,21 @@ def test_restore_allocation_failure_keeps_all_cache_tensors(runtime, monkeypatch
     assert all(cache.tensor is old for cache, old in zip(runner._caches, original))
 
 
-def test_symbolic_rows_and_chunks_larger_than_ring(runtime):
-    runner = runtime.make([(1, 3, 2, 4), (1, 16, 2, 4)], [(1, None, 2, 4)] * 2)
+@pytest.mark.parametrize("head_major", [False, True])
+def test_symbolic_rows_and_chunks_larger_than_ring(runtime, head_major):
+    ring_shape, global_shape, output_shape = (1, 3, 2, 4), (1, 16, 2, 4), (1, None, 2, 4)
     values = np.arange(8 * 2 * 4, dtype=np.float32).reshape(1, 8, 2, 4)
+    if head_major:
+        ring_shape, global_shape, output_shape = (1, 2, 3, 4), (1, 2, 16, 4), (1, 2, None, 4)
+        values = values.swapaxes(1, 2)
+    runner = runtime.make([ring_shape, global_shape], [output_shape] * 2)
     runner._update_caches([runtime.array(values), runtime.array(values)], 2)
+    ring, linear = (cache.tensor.data for cache in runner._caches)
+    if head_major:
+        ring, linear = ring.swapaxes(1, 2), linear.swapaxes(1, 2)
+        values = values.swapaxes(1, 2)
     expected = np.zeros((1, 3, 2, 4), np.float32)
     for j in range(8):
         expected[:, (2 + j) % 3] = values[:, j]
-    np.testing.assert_array_equal(runner._caches[0].tensor.data, expected)
-    np.testing.assert_array_equal(runner._caches[1].tensor.data[:, 2:10], values)
+    np.testing.assert_array_equal(ring, expected)
+    np.testing.assert_array_equal(linear[:, 2:10], values)
