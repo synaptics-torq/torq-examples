@@ -257,7 +257,7 @@ class ManagedSelfAttnCacheRunner(BaseManagedCacheRunner):
         return results[:self._cache_start_idx]
 
     def reset_kv(self) -> None:
-        """Reset shared cache objects so every runner sees the new tensors."""
+        """Reset the managed cache tensors."""
         for cache in self._caches:
             cache.reset()
 
@@ -266,7 +266,7 @@ class ManagedSelfAttnCacheRunner(BaseManagedCacheRunner):
         return [cache.snapshot() for cache in self._caches]
 
     def restore_kv_state(self, state: list[np.ndarray]) -> None:
-        """Validate and allocate a snapshot before replacing any shared tensors."""
+        """Validate and allocate a snapshot before replacing any managed tensors."""
         if len(state) != len(self._caches):
             raise ValueError("Snapshot cache count does not match managed caches")
         for cache, arr in zip(self._caches, state):
@@ -275,47 +275,6 @@ class ManagedSelfAttnCacheRunner(BaseManagedCacheRunner):
         tensors = [self.allocate_device_array(arr) for arr in state]
         for cache, tensor in zip(self._caches, tensors):
             cache.tensor = tensor
-
-    def share_kv_cache(self, owner: "ManagedSelfAttnCacheRunner") -> None:
-        """Read/write the same cache tensors as *owner*.
-
-        Decode and prefill have matching per-layer cache shapes and dtypes::
-
-            prefill._caches ----+
-                                +--> [cache objects] --> live device tensors
-            owner._caches ------+
-
-            prefill at p, T rows -> writes positions p .. p+T-1
-            decode at p+T        -> continues from the same buffers
-
-        The cache objects are shared, so replacing a tensor or resetting is visible to
-        both runners. No host round-trip is needed between prefill and decode.
-        Reject new-row outputs larger than a cache before sharing, using the
-        decode model's cache policy.
-        """
-        if len(self._caches) != len(owner._caches):
-            raise ValueError(
-                f"Cannot share KV cache: model has {len(self._caches)} cache tensors, "
-                f"owner has {len(owner._caches)}."
-            )
-        for i, (mine, theirs) in enumerate(zip(self._caches, owner._caches)):
-            if mine.initial.shape != theirs.initial.shape or mine.initial.dtype != theirs.initial.dtype:
-                raise ValueError("Cannot share KV cache: tensor shape or dtype mismatch")
-            if type(mine) is not type(theirs) or (
-                isinstance(mine, ReadOnlyKVCache)
-                and (mine.rows_axis != theirs.rows_axis or mine.ring != theirs.ring)
-            ):
-                raise ValueError("Cannot share KV cache: update policy mismatch")
-            shape = self.outputs_info[self._cache_start_idx + i].shape
-            try:
-                theirs.validate_output(shape)
-                # Static companions were not built to mask a window inside a chunk.
-                if isinstance(theirs, ReadOnlyKVCache) and theirs.ring and shape[theirs.rows_axis] > theirs.capacity:
-                    raise ValueError(f"{shape[theirs.rows_axis]} new rows, capacity {theirs.capacity}")
-            except ValueError as exc:
-                raise ValueError(f"Cannot share KV cache: output {i}: {exc}") from exc
-        self._caches = owner._caches
-
 
 class ManagedEncDecCacheRunner(BaseManagedCacheRunner):
     """VMFBInferenceRunner with managed self + cross attention KV cache.
@@ -742,7 +701,7 @@ def add_llm_inference_args(
     """The standard LLM inference flag set, shared by the LLM demos.
 
     Adds ``-m/--model`` (optional; the demo defaults it to the model its setup
-    downloaded), the LM-head and batched-prefill selection pairs, the
+    downloaded), the LM-head options and single-token prefill switch, the
     sequence/generation limits, the sampling options, and
     :func:`add_common_inference_args` (threads, no-refresh, allocator, runtime
     flags, logging). Demo-specific flags are added by the caller.
@@ -771,17 +730,8 @@ def add_llm_inference_args(
             help="Disable sibling LM head auto-discovery and run only --model.",
         )
     if with_prefill:
-        prefill_group = parser.add_mutually_exclusive_group()
-        prefill_group.add_argument(
-            "--batch-prefill-model", type=str, default=None, metavar="PATH",
-            help=(
-                "Path to a legacy fixed-size prefill VMFB. Overrides sibling "
-                "prefill model auto-discovery for a static decoder. "
-                "A dynamic decoder reads its chunk sizes from --model."
-            ),
-        )
-        prefill_group.add_argument(
-            "--no-batch-prefill-model", action="store_true", default=False,
+        parser.add_argument(
+            "--no-batch-prefill", action="store_true",
             help=(
                 "Prefill with one token per step, including on dynamic decoders."
             ),

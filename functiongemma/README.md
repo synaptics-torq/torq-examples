@@ -2,6 +2,9 @@
 
 Interactive function calling with FunctionGemma 270M Torq VMFB exports. Host regression tests and board comparisons cover BF16, INT4 RTN, and dynamic INT8 exports. BF16 with single-token prefill is the recommended public default for dependability; see the measured tradeoffs under [Precision comparison](#precision-comparison).
 
+> [!IMPORTANT]
+> Torq v3.0.0 removes support for separate fixed-size `transformer_prefill.vmfb` models. The regular `transformer.vmfb` now supports dynamic batch sizes. Use `--no-batch-prefill` to force single-token prefill.
+
 ## Setup and running
 
 Install the repository dependencies as described in the [root README](../README.md), then install this demo's dependencies:
@@ -13,7 +16,7 @@ pip install -r functiongemma/requirements.txt
 From the repository root on the board:
 
 ```sh
-python functiongemma/src/infer.py -m /path/to/compiled/transformer.vmfb --no-refresh --no-batch-prefill-model
+python functiongemma/src/infer.py -m /path/to/compiled/transformer.vmfb --no-refresh
 ```
 
 `-m`/`--model` defaults to the model downloaded during setup. Pass `-m` to use a different (e.g. a custom fine-tuned HF repo) model instead.

@@ -61,8 +61,7 @@ def main(args: argparse.Namespace):
         device_io=args.device_io,
         lm_head_path=args.lm_head,
         disable_lm_head=args.no_lm_head,
-        prefill_model_path=args.batch_prefill_model,
-        disable_prefill=args.no_batch_prefill_model,
+        disable_prefill=args.no_batch_prefill,
     )
     try:
         run_chat_loop(

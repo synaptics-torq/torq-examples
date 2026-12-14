@@ -20,7 +20,6 @@ from utils.model_setup import (
     demo_main,
     download_models,
     ensure_demo_models,
-    sync_prefill_tracking,
 )
 
 logger = logging.getLogger("Liquid.setup")
@@ -34,15 +33,13 @@ _HF_REPO_MAP: Final[dict[str, str]] = {
 }
 _DEFAULT_MODELS: Final[list[str]] = ["default"]
 # Ordered most-preferred first; the first set fully available in the repo is
-# used. The new exporter emits transformer.vmfb + lm_head.vmfb (+ an optional
-# transformer_prefill.vmfb, downloaded separately); the legacy sets keep old
-# deployments working.
+# used. The new exporter emits transformer.vmfb + lm_head.vmfb. The other sets support existing
+# single-token deployments.
 _LIQUID_MODEL_FILENAMES: Final[tuple[tuple[str, ...], ...]] = (
     ("transformer.vmfb", "lm_head.vmfb"),
     ("body.vmfb", "lm_head.vmfb"),
     ("model.vmfb",),
 )
-_LIQUID_PREFILL_FILENAME: Final[str] = "transformer_prefill.vmfb"
 _LIQUID_REQUIRED_FILES: Final[tuple[str, ...]] = (
     "token_embeddings.npy",
     "config.json",
@@ -108,51 +105,18 @@ def _download_liquid_model(
     )
 
 
-def _download_optional_if_exists(
-    repo_id: str, filename: str, base_dir: Path, *, revision: str | None = None
-) -> str | None:
-    if not hf_file_exists(repo_id, filename, revision=revision):
-        return None
-    download_from_hf(repo_id, filename, base_dir=base_dir, revision=revision)
-    return filename
-
-
 def _download_liquid(
     repo_id: str,
     base_dir: Path,
     *,
     revision: str | None = None,
-    enable_prefill: bool = False,
 ) -> list[str]:
-    """Download all Liquid files; return the manifest file list.
-
-    The optional batched prefill model (``transformer_prefill.vmfb``) is
-    downloaded only when ``enable_prefill`` is set, or when the existing
-    manifest already tracks it, so repairing a previously enabled copy does
-    not silently drop the prefill build.
-    """
+    """Download all Liquid files and return the manifest file list."""
     manifest_files = _download_liquid_model(repo_id, base_dir, revision=revision)
     for filename in _LIQUID_REQUIRED_FILES:
         download_from_hf(repo_id, filename, base_dir=base_dir, revision=revision)
         manifest_files.append(filename)
 
-    manifest = read_manifest(Path(base_dir) / repo_id)
-    tracks_prefill = (
-        bool(manifest) and _LIQUID_PREFILL_FILENAME in manifest.get("files", [])
-    )
-    if enable_prefill or tracks_prefill:
-        local_dir = Path(base_dir) / repo_id
-        if (local_dir / _LIQUID_PREFILL_FILENAME).exists():
-            manifest_files.append(_LIQUID_PREFILL_FILENAME)
-        elif _download_optional_if_exists(
-            repo_id, _LIQUID_PREFILL_FILENAME, base_dir, revision=revision
-        ):
-            manifest_files.append(_LIQUID_PREFILL_FILENAME)
-        elif enable_prefill:
-            logger.warning(
-                "--with-batch-prefill: no %s in %s; continuing without a batched "
-                "prefill model.", _LIQUID_PREFILL_FILENAME, repo_id,
-            )
     return manifest_files
 
 
@@ -247,47 +211,30 @@ def download_liquid(
     base_dir: str | Path | None = None,
     model_version: str | None = None,
     no_update: bool = False,
-    enable_prefill: bool = False,
     preserve_version: bool = True,
 ) -> dict[str, Path]:
-    """Download Liquid models and synchronize optional prefill tracking."""
+    """Download or refresh the selected Liquid models."""
     if models is None:
         models = _DEFAULT_MODELS
 
-    def _tracked_complete(model_dir: Path) -> bool:
-        if not _liquid_files_present(model_dir):
-            return False
-        return not enable_prefill or (model_dir / _LIQUID_PREFILL_FILENAME).exists()
-
-    result = download_models(
+    return download_models(
         _HF_REPO_MAP,
         models,
         files_present=_has_liquid_files,
-        download=lambda repo_id, base_dir, *, revision=None: _download_liquid(
-            repo_id, base_dir, revision=revision, enable_prefill=enable_prefill
-        ),
+        download=_download_liquid,
         label="LiquidAI-LFM2.5",
         base_dir=base_dir,
         model_version=model_version,
         no_update=no_update,
         preserve_version=preserve_version,
-        tracked_files_present=_tracked_complete,
+        tracked_files_present=_liquid_files_present,
     )
-    for name, model_dir in result.items():
-        sync_prefill_tracking(
-            model_dir,
-            resolve_repo_id(name, _HF_REPO_MAP),
-            _LIQUID_PREFILL_FILENAME,
-            enable_prefill=enable_prefill,
-        )
-    return result
 
 
 def setup_liquid(
     models: list[str] | None = None,
     model_version: str | None = None,
     no_update: bool = False,
-    enable_prefill: bool = False,
 ):
     """Check requirements, then download Liquid models."""
     check_requirements(Path(__file__).parent / "requirements.txt")
@@ -295,7 +242,6 @@ def setup_liquid(
         models,
         model_version=model_version,
         no_update=no_update,
-        enable_prefill=enable_prefill,
         preserve_version=False,
     )
 
@@ -306,5 +252,4 @@ if __name__ == "__main__":
         description="Download LFM2.5 (Liquid) model files.",
         default_models=_DEFAULT_MODELS,
         repo_map=_HF_REPO_MAP,
-        supports_prefill=True,
     )

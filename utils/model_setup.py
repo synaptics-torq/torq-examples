@@ -32,7 +32,6 @@ from utils.download import (
     base_dir_for,
     default_models_dir,
     ensure_model,
-    get_hf_file_info,
     get_hf_revision,
     read_manifest,
     remove_damaged_files,
@@ -55,7 +54,6 @@ __all__ = [
     "ensure_demo_models",
     "setup_demo",
     "demo_main",
-    "sync_prefill_tracking",
     "resolve_default_model",
 ]
 
@@ -108,6 +106,18 @@ def refresh_model(
     model_dir = Path(model_dir)
     previously_tracked: set[str] | None = None
     if record:
+        manifest = read_manifest(model_dir)
+        legacy_prefill = "transformer_prefill.vmfb"
+        if manifest and legacy_prefill in manifest.get("files", []):
+            write_manifest(
+                model_dir,
+                manifest.get("repo_id", repo_id),
+                [name for name in manifest["files"] if name != legacy_prefill],
+                version=manifest.get("version"),
+                revision=manifest.get("revision"),
+                file_info=manifest.get("file_info"),
+                pinned=manifest.get("pinned", False),
+            )
         remove_damaged_files(model_dir)
         if tracked_files_present is None:
             present = verify_manifest(model_dir) and files_present(model_dir)
@@ -140,7 +150,7 @@ def refresh_model(
         dropped = previously_tracked - now_tracked
         if dropped:
             # e.g. a tag move to a revision that no longer publishes an
-            # optional file (a batched prefill build, a LUT): the refresh
+            # optional file such as a LUT: the refresh
             # silently rewrites the manifest without it, so surface it.
             logger.warning(
                 "Refresh of %s no longer tracks: %s. These files will not be "
@@ -334,66 +344,6 @@ def resolve_default_model(
     return model
 
 
-def sync_prefill_tracking(
-    model_dir: str | Path,
-    repo_id: str,
-    prefill_filename: str,
-    *,
-    enable_prefill: bool,
-) -> None:
-    """Align a tracked copy's manifest with the ``--with-batch-prefill`` flag.
-
-    The download hooks only run when something needs to be fetched, so an
-    already-complete copy would otherwise keep its manifest as-is: this
-    removes ``prefill_filename`` from the manifest when the flag is off (the
-    local file, if any, is kept but no longer checked or re-downloaded, so
-    the exclusion persists across refreshes) and adds it back when the flag
-    is on and the file is already present, without re-downloading. Copies
-    without a manifest (``--no-update``) are left untouched.
-    """
-    model_dir = Path(model_dir)
-    manifest = read_manifest(model_dir)
-    if manifest is None:
-        return
-    files = list(manifest.get("files", []))
-    file_info = manifest.get("file_info")
-    if enable_prefill:
-        if prefill_filename not in files and (model_dir / prefill_filename).exists():
-            files.append(prefill_filename)
-            if file_info:
-                # Track the newly added file too, so a future tag move can
-                # refresh it per-file.
-                extra = get_hf_file_info(
-                    repo_id, revision=manifest.get("revision"),
-                    filenames={prefill_filename},
-                )
-                if extra:
-                    file_info = {**file_info, **extra}
-            write_manifest(
-                model_dir, repo_id, files,
-                version=manifest.get("version"), revision=manifest.get("revision"),
-                file_info=file_info, pinned=manifest.get("pinned", False),
-            )
-            logger.info(
-                "Tracking existing %s in %s; run setup without --with-batch-prefill "
-                "to stop tracking it.", prefill_filename, model_dir,
-            )
-    elif prefill_filename in files:
-        files.remove(prefill_filename)
-        if file_info:
-            file_info = {name: info for name, info in file_info.items() if name != prefill_filename}
-        write_manifest(
-            model_dir, repo_id, files,
-            version=manifest.get("version"), revision=manifest.get("revision"),
-            file_info=file_info, pinned=manifest.get("pinned", False),
-        )
-        logger.info(
-            "No longer tracking %s in %s; the local file is kept but will not "
-            "be checked or refreshed. Run setup with --with-batch-prefill to track "
-            "it again.", prefill_filename, model_dir,
-        )
-
-
 def setup_demo(
     repo_map: dict[str, str],
     models: list[str],
@@ -437,7 +387,6 @@ def demo_main(
     description: str,
     default_models: list[str],
     repo_map: dict[str, str],
-    supports_prefill: bool = False,
 ) -> None:
     """Shared command-line main for the demos' ``setup_demo.py`` scripts.
 
@@ -445,11 +394,6 @@ def demo_main(
     ``name:version`` specs), ``--model-version``, ``--no-update`` and the
     logging args, then calls
     ``setup_fn(models, model_version=..., no_update=...)``.
-
-    Demos with an optional batched prefill model pass
-    ``supports_prefill=True`` to also expose ``--with-batch-prefill`` and forward it to
-    ``setup_fn`` as ``enable_prefill``; all other demos keep the plain
-    interface and never see the flag.
     """
     available = ", ".join(f"'{name}' ({repo})" for name, repo in repo_map.items())
     parser = argparse.ArgumentParser(description=description)
@@ -460,31 +404,13 @@ def demo_main(
     )
     parser.add_argument("--model-version", default=None, help=_MODEL_VERSION_HELP)
     parser.add_argument("--no-update", action="store_true", help=_NO_UPDATE_HELP)
-    if supports_prefill:
-        parser.add_argument(
-            "--with-batch-prefill", action="store_true", default=False,
-            help=(
-                "Also download and track the optional batched prefill model "
-                "(transformer_prefill.vmfb). It is an extra model, so it uses "
-                "more memory, and its prompt-chunk size is fixed. "
-                "No-op with a warning for repos that have no prefill model; "
-                "re-running setup without the flag stops tracking it (the "
-                "local file is kept)."
-            ),
-        )
     add_logging_args(parser)
     args = parser.parse_args()
     configure_logging(args.logging)
     warn_if_runtime_mismatch()
 
     try:
-        kwargs: dict[str, object] = {
-            "model_version": args.model_version,
-            "no_update": args.no_update,
-        }
-        if supports_prefill:
-            kwargs["enable_prefill"] = args.with_batch_prefill
-        setup_fn(args.models, **kwargs)
+        setup_fn(args.models, model_version=args.model_version, no_update=args.no_update)
     except (DownloadError, MissingRequirementsError, ValueError) as e:
         logger.error("%s", e)
         if e.__cause__:

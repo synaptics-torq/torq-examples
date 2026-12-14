@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright © 2026 Synaptics Incorporated.
 
+import argparse
 import json
 from types import SimpleNamespace
 
 import pytest
 
+from utils.inference import add_llm_inference_args
 from utils.llm import DecoderOnlyLLMRunner
 from utils.llm import _batch_prefill_sizes_from_model
 
@@ -56,17 +58,22 @@ def test_dynamic_decoder_requires_batch_size_reflection():
 def test_malformed_reflection_sizes_fail(sizes):
     invoker = SimpleNamespace(vm_function=SimpleNamespace(reflection={"torq.batch_sizes": sizes}))
     with pytest.raises(ValueError, match="torq.batch_sizes"):
-        _batch_prefill_sizes_from_model(SimpleNamespace(_invoker=invoker), None, False)
+        _batch_prefill_sizes_from_model(SimpleNamespace(_invoker=invoker), False)
 
 
-def test_reflection_batch_sizes_without_reloading(tmp_path, monkeypatch):
+@pytest.mark.parametrize("flag", [None, "--no-batch-prefill"])
+def test_reflection_batch_sizes_without_reloading(tmp_path, monkeypatch, flag):
+    parser = argparse.ArgumentParser()
+    add_llm_inference_args(parser)
+    args = parser.parse_args([flag] if flag else [])
     model_path = tmp_path / "model.vmfb"
     (tmp_path / "config.json").write_text(json.dumps({
         "batch_prefill_sizes": [1, 8],
         "bos_token_id": 1,
         "eos_token_id": 2,
     }))
-    assert _batch_prefill_sizes_from_model(SimpleNamespace(), None, False) == ()
+    assert _batch_prefill_sizes_from_model(SimpleNamespace(), False) == ()
+    (tmp_path / "transformer_prefill.vmfb").touch()
     loads = []
 
     class FakeManagedRunner:
@@ -80,7 +87,7 @@ def test_reflection_batch_sizes_without_reloading(tmp_path, monkeypatch):
             )
 
     monkeypatch.setattr("utils.llm.ManagedSelfAttnCacheRunner", FakeManagedRunner)
-    runner = RecordingRunner.__new__(RecordingRunner)
+    runner = RecordingRunner()
     runner._validate_decode_model = lambda: None
     runner._query_model_seq_len = lambda: 64
     monkeypatch.setattr(
@@ -88,10 +95,19 @@ def test_reflection_batch_sizes_without_reloading(tmp_path, monkeypatch):
         lambda path: (_ for _ in ()).throw(StopIteration),
     )
     with pytest.raises(StopIteration):
-        DecoderOnlyLLMRunner.__init__(runner, model_path)
+        DecoderOnlyLLMRunner.__init__(runner, model_path, disable_prefill=args.no_batch_prefill)
 
-    assert runner._batch_prefill_sizes == (1, 3, 8)
+    assert runner._batch_prefill_sizes == ((1,) if flag else (1, 3, 8))
     assert loads == [model_path]
-    assert _batch_prefill_sizes_from_model(
-        SimpleNamespace(_invoker=runner._model._invoker), None, True
-    ) == (1,)
+    runner._prefill([1, 2, 3, 4])
+    assert [len(tokens) for tokens, _, _ in runner.calls] == ([1, 1, 1, 1] if flag else [3, 1])
+
+
+def test_fixed_size_prefill_vmfb_cannot_be_used_as_decoder():
+    runner = RecordingRunner()
+    runner._model = SimpleNamespace(
+        model_path="transformer_prefill.vmfb",
+        inputs_info=[SimpleNamespace(shape=(1, 64, 8))],
+    )
+    with pytest.raises(ValueError, match="fixed-size prefill models"):
+        runner._validate_decode_model()
