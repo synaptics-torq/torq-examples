@@ -150,15 +150,12 @@ def test_malformed_outputs_are_rejected_before_submission(runtime, shapes):
     assert not runtime.submitted
 
 
-def test_shared_prefill_decode_reset_and_restore(runtime):
+def test_prefill_decode_reset_and_restore(runtime):
     shapes = [(1, 7, 3), (1, 3, 2, 4), (1, 8, 2, 4)]
     decode = runtime.make(shapes, [shapes[0], (1, 1, 2, 4), (1, 1, 2, 4)])
     prefill_shapes = [shapes[0], (1, 3, 2, 4), (1, 3, 2, 4)]
-    prefill = runtime.make(shapes, prefill_shapes)
-    prefill.share_kv_cache(decode)
-    assert all(mine is theirs for mine, theirs in zip(prefill._caches, decode._caches))
 
-    prefill._update_caches([runtime.array(np.ones(shape, np.float32)) for shape in prefill_shapes], 2)
+    decode._update_caches([runtime.array(np.ones(shape, np.float32)) for shape in prefill_shapes], 2)
     state = decode.save_kv_state()
     assert all(np.any(array) for array in state)
     # Snapshot edits must not modify the live cache.
@@ -166,44 +163,16 @@ def test_shared_prefill_decode_reset_and_restore(runtime):
     assert np.all(decode._caches[0].tensor.data == 1)
     decode._update_caches([runtime.array(np.full(shape, 2, np.float32))
                            for shape in [shapes[0], (1, 1, 2, 4), (1, 1, 2, 4)]], 5)
-    assert np.all(prefill._caches[0].tensor.data == 2)
+    assert np.all(decode._caches[0].tensor.data == 2)
 
-    prefill.reset_kv()
+    decode.reset_kv()
     assert all(not np.any(cache.tensor.data) for cache in decode._caches)
     decode.restore_kv_state(state)
-    for cache, expected in zip(prefill._caches, state):
+    for cache, expected in zip(decode._caches, state):
         np.testing.assert_array_equal(cache.tensor.data, expected)
     # Restore/reset never mutate the zero initializers.
     decode.reset_kv()
-    assert all(not np.any(cache.tensor.data) for cache in prefill._caches)
-
-
-@pytest.mark.parametrize("mismatch", ["count", "shape", "dtype", "policy", "rows", "ring", "oversized"])
-def test_sharing_rejects_incompatible_caches_without_changing_owner(runtime, mismatch):
-    shapes = [(1, 3, 2, 4), (1, 8, 2, 4)]
-    outputs = [(1, 1, 2, 4)] * 2
-    owner = runtime.make(shapes, outputs)
-    mine = runtime.make(shapes, outputs)
-    if mismatch == "count":
-        mine._caches.pop()
-    elif mismatch == "shape":
-        mine._caches[0].initial = np.zeros((1, 4, 2, 4), np.float32)
-    elif mismatch == "dtype":
-        mine._caches[0].initial = mine._caches[0].initial.astype(np.float16)
-    elif mismatch == "policy":
-        mine = runtime.make(shapes, shapes)
-    elif mismatch == "rows":
-        mine._caches[0].rows_axis = 2
-    elif mismatch == "ring":
-        mine._caches[0].ring = False
-    else:
-        mine = runtime.make(shapes, [(1, 9, 2, 4)] * 2)
-    original = mine._caches
-    with pytest.raises(ValueError, match="Cannot share KV cache"):
-        mine.share_kv_cache(owner)
-    assert mine._caches is original
-    assert mine._caches is not owner._caches
-    assert all(not np.any(cache.tensor.data) for cache in owner._caches)
+    assert all(not np.any(cache.tensor.data) for cache in decode._caches)
 
 
 @pytest.mark.parametrize("mismatch", ["count", "shape", "dtype"])
@@ -219,7 +188,7 @@ def test_restore_rejects_incompatible_snapshot(runtime, mismatch):
     assert runner._caches[0].tensor is original
 
 
-def test_restore_allocation_failure_keeps_all_shared_tensors(runtime, monkeypatch):
+def test_restore_allocation_failure_keeps_all_cache_tensors(runtime, monkeypatch):
     shapes = [(1, 7, 3), (1, 8, 2, 4)]
     runner = runtime.make(shapes, [shapes[0], (1, 1, 2, 4)])
     original = [cache.tensor for cache in runner._caches]

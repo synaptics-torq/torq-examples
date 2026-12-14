@@ -13,7 +13,6 @@ import logging
 import os
 import site
 import sys
-from typing import Final
 
 from utils.deps import MissingRequirementsError, check_requirements
 from utils.download import DownloadError
@@ -37,12 +36,6 @@ DEMOS = [
     "face_id",
     "EmbeddingGemma-2",
 ]
-
-# Demos whose setup supports the --with-batch-prefill flag (their models have a
-# batched prefill build). The flag is forwarded only to these; every other demo
-# is set up exactly as before and just gets a warning.
-_PREFILL_DEMOS: Final[frozenset[str]] = frozenset({"gemma3", "LiquidAI-LFM2.5"})
-
 
 def _site_packages_dir() -> str:
     """Return the appropriate site-packages directory."""
@@ -84,13 +77,7 @@ def setup_demo(
     *,
     model_version: str | None = None,
     no_update: bool = False,
-    enable_prefill: bool = False,
 ):
-    if enable_prefill and name not in _PREFILL_DEMOS:
-        logger.warning(
-            "--with-batch-prefill has no effect for the '%s' demo (no batched prefill "
-            "model); ignoring.", name,
-        )
     try:
         if name == "gemma3":
             from gemma3.setup_demo import DEFAULT_MODEL, setup_gemma3
@@ -98,13 +85,11 @@ def setup_demo(
                 [DEFAULT_MODEL],
                 model_version=model_version,
                 no_update=no_update,
-                enable_prefill=enable_prefill,
             )
         elif name == "functiongemma":
             from functiongemma.setup_demo import setup_functiongemma
             setup_functiongemma(
                 model_version=model_version, no_update=no_update,
-                enable_prefill=enable_prefill,
             )
         elif name == "qwen2_5":
             from qwen2_5.setup_demo import setup_qwen25
@@ -118,7 +103,6 @@ def setup_demo(
                 ["230m"],
                 model_version=model_version,
                 no_update=no_update,
-                enable_prefill=enable_prefill,
             )
         elif name == "moonshine":
             from moonshine.setup_demo import setup_moonshine
@@ -179,17 +163,6 @@ if __name__ == "__main__":
             "(HEAD) revision is downloaded."
         ),
     )
-    parser.add_argument(
-        "--with-batch-prefill",
-        action="store_true",
-        help=(
-            "Also download and track the optional batched prefill model "
-            "(transformer_prefill.vmfb) for the demos that have one "
-            f"({', '.join(sorted(_PREFILL_DEMOS))}). It is an extra model, so "
-            "it uses more memory, and its prompt-chunk size is fixed. "
-            "Warns and is ignored for the other demos."
-        ),
-    )
     add_logging_args(parser)
     args = parser.parse_args()
     configure_logging(args.logging)
@@ -223,5 +196,4 @@ if __name__ == "__main__":
             name,
             model_version=args.model_version,
             no_update=args.no_update,
-            enable_prefill=args.with_batch_prefill,
         )

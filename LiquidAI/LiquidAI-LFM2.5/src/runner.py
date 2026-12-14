@@ -33,11 +33,7 @@ class LiquidStatic(DecoderOnlyLLMRunner):
     these (shapes, dtypes and the mask value) from the model's reflection
     metadata, so legacy two-input exports keep working unchanged. With
     ``lm_head_path`` the decoder is split into a body (hidden output) and a
-    standalone lm_head, so prefill tokens skip the ``[1024, 65536]`` lm_head
-    -> lower TTFT. An optional sibling ``transformer_prefill.vmfb`` (a
-    fixed-size batched prompt-chunk build with the lm_head baked in) is picked
-    up automatically; complete prompt chunks run through it on the shared KV
-    cache and only the final prompt unit needs a sampled token.
+    standalone lm_head, so prefill tokens skip the ``[1024, 65536]`` lm_head until the final prompt chunk.
     """
 
     __slots__ = ("_instruct_model", "_sys_prompt", "_nl_token_id", "_double_nl_token_id")
@@ -60,7 +56,6 @@ class LiquidStatic(DecoderOnlyLLMRunner):
         sys_prompt: str | None = None,
         lm_head_path: str | os.PathLike | None = None,
         disable_lm_head: bool = False,
-        prefill_model_path: str | os.PathLike | None = None,
         disable_prefill: bool = False,
     ):
         self._instruct_model = instruct_model
@@ -81,7 +76,6 @@ class LiquidStatic(DecoderOnlyLLMRunner):
             device_io=device_io,
             lm_head_path=lm_head_path,
             disable_lm_head=disable_lm_head,
-            prefill_model_path=prefill_model_path,
             disable_prefill=disable_prefill,
         )
 

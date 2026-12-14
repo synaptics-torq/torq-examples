@@ -130,9 +130,11 @@ python LiquidAI/LiquidAI-LFM2.5/src/infer.py -m /path/to/bundle/transformer.vmfb
     --instruct-model --no-refresh
 ```
 
-The VMFB provides the prompt chunk sizes. The demo logs them when it starts and uses the same decoder for prefill and generation. Use a prompt long enough to reach a compiled chunk size above one. Run the same command with `--no-batch-prefill-model` to compare single-token prefill. Local exports work without downloading demo models via `setup_demos.py`.
+The VMFB provides the prompt chunk sizes. The demo logs them when it starts and uses the same decoder for prefill and generation. Use a prompt long enough to reach a compiled chunk size above one. Local exports work without downloading demo models via `setup_demos.py`.
 
-The `--with-batch-prefill` setup option and `--batch-prefill-model` inference option apply to older releases with a separate fixed-size `transformer_prefill.vmfb`.
+> [!IMPORTANT]
+> Torq v3.0.0 removes support for separate fixed-size `transformer_prefill.vmfb` models. The regular `transformer.vmfb` now supports dynamic batch sizes. Use `--no-batch-prefill` to force single-token prefill.
+> Remove `--with-batch-prefill` and `--batch-prefill-model` from your commands. Replace `--no-batch-prefill-model` with `--no-batch-prefill`.
 
 ## Profiling
 
