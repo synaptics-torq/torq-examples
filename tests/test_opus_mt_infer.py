@@ -206,6 +206,11 @@ def test_split_long_sentence_splits_a_long_clause_between_words(infer):
     assert " ".join(parts) == "a b c d e f g h i j"
 
 
+def test_split_long_sentence_without_punctuation_gives_even_parts(infer):
+    # 10 words, at most 8 per part: two parts of 5, not 8 + 2
+    assert infer.split_long_sentence("a b c d e f g h i j", _words, 8) == ["a b c d e", "f g h i j"]
+
+
 def test_translate_runs_every_part_of_a_sentence_longer_than_the_encoder(infer):
     runner = _FakeRunner()
     runner.source_room = 4  # the fake tokenizer yields one id per word plus end-of-sentence

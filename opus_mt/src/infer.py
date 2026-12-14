@@ -60,15 +60,22 @@ def split_long_sentence(sentence: str, count_tokens, limit: int) -> list[str]:
         if count_tokens(clause) <= limit:
             clauses.append(clause)
             continue
+        # no punctuation to go by: cut between words, into pieces of about equal length
+        size = count_tokens(clause)
+        goal = size / math.ceil(size / limit)
         group = ""
         for word in clause.split():
             longer = f"{group} {word}".strip()
             if group and count_tokens(longer) > limit:
                 clauses.append(group)
                 group = word
-            else:
-                group = longer
-        clauses.append(group)
+                continue
+            group = longer
+            if count_tokens(group) >= goal:
+                clauses.append(group)
+                group = ""
+        if group:
+            clauses.append(group)
     target = total / math.ceil(total / limit)
     parts: list[str] = []
     current = ""
