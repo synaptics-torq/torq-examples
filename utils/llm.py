@@ -320,6 +320,11 @@ class DecoderOnlyLLMRunner(ABC):
             prefill_model_path,
             disable_prefill,
         )
+        if self._batch_prefill_sizes:
+            self._logger.info(
+                "Decoder prefill chunk sizes in use: %s",
+                ", ".join(map(str, self._batch_prefill_sizes)),
+            )
         prefill_path = resolve_prefill_model_path(
             model_path,
             prefill_model_path,
@@ -593,6 +598,11 @@ class DecoderOnlyLLMRunner(ABC):
                 f"Model '{self._model.model_path}' expects batch size "
                 f"{shape[0]} (first input shape {shape}); only batch size "
                 "1 is supported."
+            )
+        if len(shape) > 1 and shape[1] is None and not self._batch_prefill_sizes:
+            raise ValueError(
+                f"Dynamic decoder '{self._model.model_path}' is missing torq.batch_sizes. "
+                "Use the batch-prefill exporter and a matching Torq runtime wheel."
             )
         if len(shape) > 1 and isinstance(shape[1], int) and shape[1] > 1:
             raise ValueError(

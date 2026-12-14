@@ -775,16 +775,15 @@ def add_llm_inference_args(
         prefill_group.add_argument(
             "--batch-prefill-model", type=str, default=None, metavar="PATH",
             help=(
-                "Path to a batched prefill .vmfb that runs complete fixed-size "
-                "prompt chunks. Overrides sibling prefill model auto-discovery. "
-                "Requires a split LM head (--lm-head or sibling lm_head)."
+                "Path to a legacy fixed-size prefill VMFB. Overrides sibling "
+                "prefill model auto-discovery for a static decoder. "
+                "A dynamic decoder reads its chunk sizes from --model."
             ),
         )
         prefill_group.add_argument(
             "--no-batch-prefill-model", action="store_true", default=False,
             help=(
-                "Disable sibling batched prefill model auto-discovery and prefill "
-                "the prompt with single-token decode steps only."
+                "Prefill with one token per step, including on dynamic decoders."
             ),
         )
     parser.add_argument(

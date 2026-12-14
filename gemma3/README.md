@@ -71,8 +71,7 @@ python src/infer.py
 > The demo defaults to the DMA/dmabuf allocator with device I/O enabled. Use `--tda cpu` to run with the CPU allocator, or `--no-device-io` to pass user inputs as NumPy arrays.
 
 > [!TIP]
-> When the model directory contains a `transformer_prefill.vmfb` (a fixed-size batched prefill model exported alongside `transformer.vmfb`), the demo picks it up automatically: complete prompt chunks run through the prefill model and only the final prompt unit uses the LM head, so time-to-first-token drops sharply.
-> Any prompt remainder and all generated tokens still use `transformer.vmfb`, and both paths share the same KV cache. Use `--batch-prefill-model PATH` to point at a specific prefill model, or `--no-batch-prefill-model` to force single-token prompt prefill.
+> Current exports read the supported chunk sizes from `transformer.vmfb` and batch prompts automatically. Static decoders can still use an older fixed-size `transformer_prefill.vmfb` alongside them or via `--batch-prefill-model PATH`. Use `--no-batch-prefill-model` to force single-token prefill for either model format.
 
 Type `exit` or `quit` to stop the chat session. While an answer is being generated, press <kbd>Ctrl</kbd> + <kbd>C</kbd> or <kbd>Ctrl</kbd> + <kbd>D</kbd> to interrupt it and return to the prompt.
 
@@ -99,4 +98,8 @@ Use the current torq-tools exporter to build Gemma 3 270M instruct with the GPTQ
 torq-export-model gemma3 --instruct-model --trim-vocab
 ```
 
-The command writes `transformer.vmfb`, `lm_head.vmfb.trim` and the host files to `models/google/gemma-3-270m-it/export/trim/split_lm_head/quantized/static/compiled/`. With a compiler that supports symbolic batched prefill, the decoder handles both prefill and decode and advertises its supported sizes in VMFB reflection. Copy the directory to the board and pass its `transformer.vmfb` with `-m`.
+The command writes `transformer.vmfb`, `lm_head.vmfb.trim` and the host files to `models/google/gemma-3-270m-it/export/trim/split_lm_head/quantized/static/compiled/`. With a compiler that supports dynamic batched prefill, the decoder handles both prefill and decode. Follow the [local export setup](../README.md#run-a-local-batch-prefill-export), then run from the board's examples root:
+
+```sh
+python gemma3/src/infer.py -m /path/to/bundle/transformer.vmfb --instruct-model --no-refresh
+```

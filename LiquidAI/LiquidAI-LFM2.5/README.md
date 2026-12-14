@@ -59,6 +59,8 @@ models/Synaptics/LiquidAI-LFM2.5-230M/
 
 ## Running
 
+To run a local torq-tools export, see [Run a local batch-prefill export](../../README.md#run-a-local-batch-prefill-export). The demo automatically uses the chunk sizes from a dynamic `transformer.vmfb`.
+
 The decoder is split into a **body** (decoder minus lm_head → hidden state) and a
 standalone **lm_head** (hidden → logits). The `[1024, 65536]` lm_head MatMul
 only produces logits, so it runs only when a token is sampled (the
