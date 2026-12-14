@@ -17,8 +17,8 @@ def cache_rows_axes(out_shapes, cache_shapes) -> tuple[list[int | None], int | N
 
         Model / cache       Input shape          Output shape         Axis
         Legacy full-cache   [1, 2, 1024, 64]  ->  [1, 2, 1024, 64]    None
-        Read-only global    [1, 1024, 2, 64]  ->  [1, 1, 2, 64]       1
-        Read-only ring      [1, 511, 2, 64]   ->  [1, 1, 2, 64]       1
+        Time-major KV       [1, 1024, 2, 64]  ->  [1, T, 2, 64]       1
+        Head-major KV       [1, 2, 1024, 64]  ->  [1, 2, T, 64]       2
         Full-size conv      [1, 1024, 3]      ->  [1, 1024, 3]        None
 
     Legacy-only: no shorter outputs -> capacity=None, replace all caches.
@@ -93,13 +93,19 @@ class FullStateCache(CacheBase):
 
 
 class ReadOnlyKVCache(CacheBase):
-    """Write only the new rows; ring mode selects modulo destination slots::
+    """Copy new rows into the cache along the axis that holds token positions.
 
-        Global: [1, 1024, 2*H, D] -> [1, T, 2*H, D]   slot = position + j
-        Ring:   [1, 511, 2*H, D]  -> [1, T, 2*H, D]   slot = (position + j) % 511
+    With capacity L, T new tokens, H KV heads and head dimension D::
 
-    Both modes use the same copies; the attention graph must use the same slot
-    order. Chunks larger than a ring retain their final capacity rows.
+        Layout       Cache input         New rows output     Rows axis
+        Time-major   [1, L, 2*H, D]  <-  [1, T, 2*H, D]      1
+        Head-major   [1, 2*H, L, D]  <-  [1, 2*H, T, D]      2
+
+        Output row j -> global slot position + j
+                     -> ring slot   (position + j) % L
+
+    Rings retain the final L rows of an oversized chunk. The attention graph
+    must use the same slot order.
     """
 
     __slots__ = ("rows_axis", "ring", "capacity")
