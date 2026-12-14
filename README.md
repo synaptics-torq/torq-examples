@@ -113,6 +113,27 @@ The `-m`/`--model` (or `--model-dir`) flag is optional in every demo: it default
 
 Run `python src/infer.py -h` to see all available inference options.
 
+## Run a local batch-prefill export
+
+Build the model on the host with the [torq-tools batch-prefill exporter](https://github.com/synaptics-torq/torq-tools/blob/main/src/torq/models/README.md#batched-prefill). Copy the VMFBs, config, tokenizer files and any NumPy tables from the export's `compiled/` directory into one directory on the board. The MLIR files are optional diagnostics.
+
+Install the demo dependencies on the board as above. If the export uses a local compiler build, install the runtime wheel from the same source revision after installing the requirements:
+
+```sh
+python -m pip install --force-reinstall --no-deps /path/to/torq_runtime-<version>-<platform>.whl
+```
+
+For example, from the examples root, run a local LFM2.5 230M export:
+
+```sh
+python LiquidAI/LiquidAI-LFM2.5/src/infer.py -m /path/to/bundle/transformer.vmfb \
+    --instruct-model --no-refresh
+```
+
+The VMFB provides the prompt chunk sizes. The demo logs them when it starts and uses the same decoder for prefill and generation. Use a prompt long enough to reach a compiled chunk size above one. Run the same command with `--no-batch-prefill-model` to compare single-token prefill. Local exports work without downloading demo models via `setup_demos.py`.
+
+The `--with-batch-prefill` setup option and `--batch-prefill-model` inference option apply to older releases with a separate fixed-size `transformer_prefill.vmfb`.
+
 ## Profiling
 
 `profile.py` at the repo root is a model-agnostic profiling tool. Point it at any VMFB:

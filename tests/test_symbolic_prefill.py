@@ -41,6 +41,17 @@ def test_context_failure_happens_before_execution():
     assert runner.calls == []
 
 
+def test_dynamic_decoder_requires_batch_size_reflection():
+    runner = RecordingRunner()
+    runner._model = SimpleNamespace(
+        model_path="transformer.vmfb",
+        inputs_info=[SimpleNamespace(shape=(1, None, 8))],
+    )
+    runner._batch_prefill_sizes = ()
+    with pytest.raises(ValueError, match="missing torq.batch_sizes"):
+        runner._validate_decode_model()
+
+
 @pytest.mark.parametrize("sizes", ["8", [3, 8], [1, 1, 8], [1, 0]])
 def test_malformed_reflection_sizes_fail(sizes):
     invoker = SimpleNamespace(vm_function=SimpleNamespace(reflection={"torq.batch_sizes": sizes}))
