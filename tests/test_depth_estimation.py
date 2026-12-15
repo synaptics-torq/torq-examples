@@ -35,11 +35,19 @@ def _fake_download(default_base_dir: Path):
 
 
 def test_required_files_cover_both_backends_for_every_size():
-    for size in depth_setup.SIZES:
-        assert depth_setup.model_filename(size) in depth_setup._REQUIRED_FILES
-        assert depth_setup.model_filename(size, cpu=True) in depth_setup._REQUIRED_FILES
+    for model, sizes in depth_setup.SIZES.items():
+        for size in sizes:
+            for cpu in (False, True):
+                assert depth_setup.model_filename(size, cpu=cpu, model=model) in depth_setup._REQUIRED_FILES[model]
     assert depth_setup.model_filename(196) == "depth_anything_v2_small_196.vmfb"
     assert depth_setup.model_filename(252, cpu=True) == "depth_anything_v2_small_252.onnx"
+    assert depth_setup.model_filename(448, model="yolo26n") == "yolo26n_depth_448.vmfb"
+
+
+def test_required_files_are_those_of_the_repo_or_its_directory(tmp_path):
+    for model, repo_id in depth_setup._DEPTH_HF_REPO_MAP.items():
+        assert depth_setup.required_files(repo_id) == depth_setup._REQUIRED_FILES[model]
+        assert depth_setup.required_files(tmp_path / repo_id) == depth_setup._REQUIRED_FILES[model]
 
 
 def test_default_model_path_points_into_the_repo_dir(tmp_path):
@@ -63,7 +71,7 @@ def test_setup_downloads_every_file_at_the_examples_version(tmp_path):
     assert depth_setup._has_depth_estimation_files(model_dir)
     manifest = json.loads((model_dir / ".manifest.json").read_text())
     assert manifest["version"] == examples_version()
-    assert sorted(manifest["files"]) == sorted(depth_setup._REQUIRED_FILES)
+    assert sorted(manifest["files"]) == sorted(depth_setup._REQUIRED_FILES["small"])
 
 
 def test_setup_fails_when_the_repo_lacks_a_model_file(tmp_path):
@@ -82,10 +90,10 @@ def test_setup_fails_when_the_repo_lacks_a_model_file(tmp_path):
 
 def test_inference_does_not_download_a_complete_tracked_copy(tmp_path):
     model_dir = tmp_path / _REPO
-    for filename in depth_setup._REQUIRED_FILES:
+    for filename in depth_setup._REQUIRED_FILES["small"]:
         (model_dir / filename).parent.mkdir(parents=True, exist_ok=True)
         (model_dir / filename).write_text(filename)
-    write_manifest(model_dir, _REPO, list(depth_setup._REQUIRED_FILES), version="v2.3.0", revision=_REVISION)
+    write_manifest(model_dir, _REPO, list(depth_setup._REQUIRED_FILES["small"]), version="v2.3.0", revision=_REVISION)
 
     with (
         mock.patch.object(model_setup, "get_hf_revision", return_value=_REVISION) as rev,
@@ -188,3 +196,48 @@ def test_npu_model_reads_back_untyped_bf16_bytes():
         out = model.infer(np.zeros((1, 3, 196, 196), dtype=np.float32))
 
     np.testing.assert_allclose(out, values.astype(np.float32).reshape(196, 196))
+
+
+_YOLO_INFO = {
+    "model": "yolo26n-depth", "input_size": 448, "output_size": 112,
+    "input_scale": 1 / 255, "input_zero_point": -128, "output_scale": 0.02, "output_zero_point": -100,
+    "calibration_a": 1.0, "calibration_b": -0.2,
+}
+
+
+def _yolo_model(tmp_path, output):
+    class Runner:
+        infer_time_ms = 43.0
+
+        def infer(self, x):
+            self.seen = x
+            return output
+
+    (tmp_path / "yolo26n_depth_448.json").write_text(json.dumps(_YOLO_INFO))
+    runner = Runner()
+    return depth_lib.Yolo26DepthModel(tmp_path / "yolo26n_depth_448.vmfb", 448, runner=runner), runner
+
+
+def test_yolo26_model_takes_int8_pixels_and_returns_larger_for_nearer(tmp_path):
+    output = np.full((1, 112, 112, 1), -100, dtype=np.int8)      # log depth 0
+    output[0, 0, 0, 0] = 100                                     # log depth 4: far
+    model, runner = _yolo_model(tmp_path, output)
+    image = np.zeros((448, 448, 3), dtype=np.uint8)
+    image[0, 0] = (0, 128, 255)
+
+    depth = model.infer_rgb(image)
+
+    assert runner.seen.dtype == np.int8 and runner.seen.shape == (1, 448, 448, 3)
+    assert runner.seen[0, 0, 0].tolist() == [-128, 0, 127]
+    assert depth.shape == (112, 112) and depth.dtype == np.float32
+    assert depth[0, 0] < depth[0, 1]
+    np.testing.assert_allclose(np.exp(-depth[0, :2]), np.exp([4.0 - 0.2, -0.2]), rtol=1e-5)
+    assert model.describe(depth) == "Depth: 0.82 m (near) .. 44.70 m (far)"
+    assert model.infer_time_ms == 43.0
+
+
+def test_yolo26_model_rejects_a_size_it_was_not_built_for(tmp_path):
+    _yolo_model(tmp_path, None)
+
+    with pytest.raises(ValueError, match="448x448"):
+        depth_lib.Yolo26DepthModel(tmp_path / "yolo26n_depth_448.vmfb", 252, runner=object())

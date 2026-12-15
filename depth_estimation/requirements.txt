@@ -1,3 +1,4 @@
 Pillow
 opencv-python-headless  # cv2: image decoding, resizing and video/camera capture
 onnxruntime>=1.20  # only for the CPU option (--cpu)
+ai-edge-litert  # only for the CPU option (--cpu) of YOLO26n-depth

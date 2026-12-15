@@ -29,8 +29,8 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from depth_estimation.src.common import add_cpu_args, add_size_arg, load_model, resolve_model_path
-from depth_estimation.src.depth import DepthRange, preprocess
+from depth_estimation.src.common import add_cpu_args, add_size_arg, load_model, resolve_model_path, resolve_sizes
+from depth_estimation.src.depth import DepthRange
 from utils.log import configure_logging
 from utils.runtime import cleanup_npu_after_inference
 from utils.version import warn_if_runtime_mismatch
@@ -60,7 +60,7 @@ class Engine:
         bgr = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
         if bgr is None:
             raise ValueError("not a decodable image")
-        x = preprocess(bgr[..., ::-1], model.size)
+        x = model.preprocess(bgr[..., ::-1])
         t1 = time.perf_counter()
         with self.lock:
             t2 = time.perf_counter()
@@ -170,10 +170,10 @@ def ensure_certificate(addresses: list[str]) -> tuple[Path, Path] | None:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Serve a web page that runs Depth Anything V2 on a browser's webcam.")
+    parser = argparse.ArgumentParser(description="Serve a web page that runs a depth model on a browser's webcam.")
     parser.add_argument(
         "--model", default=None,
-        help="Path to the model (.vmfb, or .onnx with --cpu; default: the ones setup_demo.py downloads for --size)",
+        help="Path to the model (.vmfb, or .onnx or .tflite with --cpu; default: the ones setup_demo.py downloads for --size)",
     )
     add_size_arg(parser, several=True)
     add_cpu_args(parser)
@@ -196,7 +196,7 @@ def main():
     args = parser.parse_args()
     configure_logging("INFO")
     warn_if_runtime_mismatch()
-    sizes = list(dict.fromkeys(args.size))
+    sizes = resolve_sizes(parser, args)
     if args.model and len(sizes) > 1:
         parser.error("--model takes one model: pass a single --size with it")
     if bool(args.cert) != bool(args.key):

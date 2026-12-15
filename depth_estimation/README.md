@@ -1,20 +1,21 @@
 # Depth Estimation Demo
 
-Monocular relative depth with [Depth Anything V2 Small](https://huggingface.co/depth-anything/Depth-Anything-V2-Small)
-using Torq VMFB models: from an image, from a video or camera, or from the webcam of a laptop or phone
+Monocular depth with [Depth Anything V2 Small](https://huggingface.co/depth-anything/Depth-Anything-V2-Small)
+or [YOLO26n-depth](https://docs.ultralytics.com/tasks/depth) using Torq VMFB models: from an image, from a video or camera, or from the webcam of a laptop or phone
 through a web page served by the board.
 
-The Torq builds are in
-[Synaptics/depth-anything-v2-small-w8a8-torq](https://huggingface.co/Synaptics/depth-anything-v2-small-w8a8-torq).
-They are built for the SL2610 and run entirely on the NPU.
+The models are built for the SL2610 and run entirely on the NPU.
 
-| `--size` | Input and output | NPU, per frame | CPU (`--cpu`), per frame |
-|---|---|---|---|
-| `196` (default) | 196 x 196 | about 200 ms | about 690 ms |
-| `252` | 252 x 252 | about 395 ms | about 1240 ms |
+| `--variant` | `--size` | Depth map | Output | NPU, per frame | CPU (`--cpu`), per frame |
+|---|---|---|---|---|---|
+| `depth-anything` (default) | `196` (default) | 196 x 196 | relative depth | about 200 ms | about 690 ms |
+| `depth-anything` | `252` | 252 x 252 | relative depth | about 395 ms | about 1240 ms |
+| `yolo26n` | `448` | 112 x 112 | meters | about 43 ms | about 220 ms |
 
-The larger size resolves finer structure. The models are 8-bit (W8A8): int8 weights, with activations
-quantized at run time.
+- [Depth Anything V2 Small](https://huggingface.co/Synaptics/depth-anything-v2-small-w8a8-torq) is 8-bit
+  (W8A8): int8 weights, with activations quantized at run time. The larger size resolves finer structure.
+- [YOLO26n-depth](https://huggingface.co/Synaptics/yolo26n-depth-int8-torq) is int8 throughout. Its weights are
+  licensed under AGPL-3.0 (or the Ultralytics Enterprise License), unlike the rest of this demo.
 
 ## Setup
 
@@ -34,8 +35,9 @@ From the repo root, run:
 python setup_demos.py depth_estimation
 ```
 
-This downloads both model sizes (about 115 MB) to `models/Synaptics/depth-anything-v2-small-w8a8-torq/`:
-the `.vmfb` files for the NPU and the same graphs as `.onnx` for the CPU option.
+This downloads both Depth Anything sizes (about 115 MB) to `models/Synaptics/depth-anything-v2-small-w8a8-torq/`:
+the `.vmfb` files for the NPU and the same graphs as `.onnx` for the CPU option. YOLO26n-depth (12 MB) is
+downloaded with `python setup_demo.py yolo26n` from the `depth_estimation` directory, or on its first use.
 
 By default the demo downloads the model version matching this repo's `VERSION` file (see the
 [repo README](../README.md) for the versioning scheme). To pin a specific release tag instead, use:
@@ -65,8 +67,8 @@ Depth image saved to: output_depth.png
 ```
 
 The image is resized to the model's square input and the depth map is resized back to the image.
-`--size 252` selects the larger model, `--gray` writes a grey map, `--cpu` runs the same graph with
-ONNX Runtime on the Arm cores, `--display` shows the result on the board's display.
+`--variant yolo26n` selects YOLO26n-depth, `--size 252` the larger Depth Anything model, `--gray` writes a grey map, `--cpu` runs the same model
+on the Arm cores, `--display` shows the result on the board's display.
 
 ### Video, RTSP or a camera on the board
 
@@ -104,10 +106,12 @@ NPU's own: about 4.9 frames per second at 196 x 196 and 2.5 at 252 x 252.
 
 ## Notes
 
-- The output is relative depth: larger values are nearer. It has no metric scale, and the range
-  changes with the scene; the scripts rescale each map (the video and web demos follow the range
+- The output of Depth Anything is relative depth: larger values are nearer. It has no metric scale, and the
+  range changes with the scene. YOLO26n-depth estimates meters; the scripts print them, and colour the map by
+  the logarithm of the depth. The scripts rescale each map (the video and web demos follow the range
   slowly to avoid flicker).
-- Input sides must be multiples of 14, the model's patch size. Below about 182 x 182 the model
+- Depth Anything: input sides must be multiples of 14, the model's patch size. Below about 182 x 182 the model
   becomes unreliable, which is why 196 is the smallest size provided.
 - The models can be rebuilt, or built for another size, with `torq-export-model depth-anything`
+  and `torq-export-model yolo26-depth`
   from [torq-tools](https://github.com/synaptics-torq/torq-tools).

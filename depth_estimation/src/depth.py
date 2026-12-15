@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright © 2026 Synaptics Incorporated.
 
-"""Depth Anything V2 on Torq: preprocessing, model loading and depth-map rendering."""
+"""Depth models on Torq (Depth Anything V2, YOLO26n-depth): preprocessing, loading and depth-map rendering.
+
+Both models return a map where larger is nearer, so the scripts render them the same way.
+"""
 
 from __future__ import annotations
 
+import json
+import os
 import time
 from pathlib import Path
 
@@ -102,5 +107,74 @@ class DepthModel:
             self.infer_time_ms = self._runner.infer_time_ms
         return out.astype(np.float32).reshape(self.size, self.size)
 
+    def preprocess(self, image_rgb: np.ndarray) -> np.ndarray:
+        return preprocess(image_rgb, self.size)
+
     def infer_rgb(self, image_rgb: np.ndarray) -> np.ndarray:
-        return self.infer(preprocess(image_rgb, self.size))
+        return self.infer(self.preprocess(image_rgb))
+
+    @staticmethod
+    def describe(depth: np.ndarray) -> str:
+        return f"Relative depth: {depth.min():.3f} (far) .. {depth.max():.3f} (near)"
+
+
+class Yolo26DepthModel:
+    """YOLO26n-depth (int8) on the Torq NPU (``.vmfb``) or the CPU (``.tflite``).
+
+    The model returns the log of the depth in meters at a quarter of its input size. The ``.json`` file next
+    to it has the quantization parameters and the depth calibration.
+    """
+
+    LOG_DEPTH_RANGE = (-4.0, 5.0)
+
+    def __init__(self, model_path: str | Path, size: int, *, runner=None, threads: int | None = None):
+        info = json.loads(Path(model_path).with_suffix(".json").read_text())
+        if info["input_size"] != size:
+            raise ValueError(f"{model_path} takes {info['input_size']}x{info['input_size']} images, not {size}x{size}")
+        self.size = size
+        self.infer_time_ms = 0.0
+        self._output_size = info["output_size"]
+        # The output has 256 values: look up the (negated) log depth of each, indexed by value + 128.
+        log_depth = (np.arange(-128, 128, dtype=np.float32) - info["output_zero_point"]) * info["output_scale"]
+        log_depth = np.clip(log_depth, *self.LOG_DEPTH_RANGE) * info["calibration_a"] + info["calibration_b"]
+        self._nearness = -log_depth.astype(np.float32)
+        self._runner = runner
+        self._interpreter = None
+        if runner is None:
+            if Path(model_path).suffix != ".tflite":
+                raise ValueError("A .vmfb model needs a Torq runner; only .tflite models run without one")
+            from ai_edge_litert.interpreter import Interpreter
+
+            self._interpreter = Interpreter(str(model_path), num_threads=threads or os.cpu_count())
+            self._interpreter.allocate_tensors()
+            self._input_index = self._interpreter.get_input_details()[0]["index"]
+            self._output_index = self._interpreter.get_output_details()[0]["index"]
+
+    def preprocess(self, image_rgb: np.ndarray) -> np.ndarray:
+        """``[H, W, 3]`` uint8 RGB -> ``[1, size, size, 3]`` int8, stretched to a square as in training."""
+        if image_rgb.shape[:2] != (self.size, self.size):
+            import cv2
+
+            image_rgb = cv2.resize(image_rgb, (self.size, self.size), interpolation=cv2.INTER_LINEAR)
+        # Input scale 1/255, zero point -128: flipping the top bit subtracts 128.
+        return (np.ascontiguousarray(image_rgb) ^ np.uint8(0x80)).view(np.int8)[None]
+
+    def infer(self, pixels: np.ndarray) -> np.ndarray:
+        """int8 image -> ``[size / 4, size / 4]`` float32, minus the log of the depth in meters."""
+        if self._interpreter is not None:
+            start = time.perf_counter()
+            self._interpreter.set_tensor(self._input_index, pixels)
+            self._interpreter.invoke()
+            out = self._interpreter.get_tensor(self._output_index)
+            self.infer_time_ms = (time.perf_counter() - start) * 1e3
+        else:
+            out = np.asarray(self._runner.infer(pixels))
+            self.infer_time_ms = self._runner.infer_time_ms
+        return self._nearness[out.reshape(self._output_size, self._output_size).astype(np.int16) + 128]
+
+    def infer_rgb(self, image_rgb: np.ndarray) -> np.ndarray:
+        return self.infer(self.preprocess(image_rgb))
+
+    @staticmethod
+    def describe(depth: np.ndarray) -> str:
+        return f"Depth: {np.exp(-depth.max()):.2f} m (near) .. {np.exp(-depth.min()):.2f} m (far)"
