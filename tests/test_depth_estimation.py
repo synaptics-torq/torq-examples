@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright © 2026 Synaptics Incorporated.
 
 import json
+import sys
+import types
 from pathlib import Path
 from unittest import mock
 
@@ -126,7 +128,6 @@ def test_colorize_goes_from_dark_to_bright_and_can_return_bgr():
 
 
 def test_preprocess_normalizes_to_nchw():
-    pytest.importorskip("cv2")
     image = np.full((196, 196, 3), 255, dtype=np.uint8)
 
     x = depth_lib.preprocess(image, 196)
@@ -148,23 +149,42 @@ def test_a_vmfb_model_needs_a_torq_runner():
         depth_lib.DepthModel("model.vmfb", 196)
 
 
-def test_npu_model_feeds_bf16_and_returns_a_float_map():
-    ml_dtypes = pytest.importorskip("ml_dtypes")
-    if not hasattr(ml_dtypes, "bfloat16"):
-        pytest.skip("needs the real ml_dtypes")
+def test_npu_model_feeds_the_runtime_dtype_and_returns_a_float_map():
+    # float16 stands in for bf16, so the test does not depend on ml_dtypes being installed.
+    runtime_dtype = np.float16
 
     class Runner:
         infer_time_ms = 12.5
 
         def infer(self, x):
             self.seen = x
-            return np.arange(196 * 196, dtype=np.float32).reshape(1, 196, 196).astype(ml_dtypes.bfloat16)
+            return np.arange(196 * 196, dtype=np.float32).reshape(1, 196, 196).astype(runtime_dtype)
 
     runner = Runner()
     model = depth_lib.DepthModel("model.vmfb", 196, runner=runner)
 
-    out = model.infer(np.zeros((1, 3, 196, 196), dtype=np.float32))
+    with mock.patch.dict(sys.modules, {"ml_dtypes": types.SimpleNamespace(bfloat16=runtime_dtype)}):
+        out = model.infer(np.zeros((1, 3, 196, 196), dtype=np.float32))
 
-    assert runner.seen.dtype == ml_dtypes.bfloat16
+    assert runner.seen.dtype == runtime_dtype
     assert out.shape == (196, 196) and out.dtype == np.float32
     assert model.infer_time_ms == 12.5
+
+
+def test_npu_model_reads_back_untyped_bf16_bytes():
+    # The runtime can hand back bf16 as raw 2-byte records; the model reinterprets them.
+    runtime_dtype = np.float16
+    values = np.linspace(0.0, 4.0, 196 * 196, dtype=np.float32).reshape(1, 196, 196).astype(runtime_dtype)
+
+    class Runner:
+        infer_time_ms = 1.0
+
+        def infer(self, x):
+            return values.view("V2")
+
+    model = depth_lib.DepthModel("model.vmfb", 196, runner=Runner())
+
+    with mock.patch.dict(sys.modules, {"ml_dtypes": types.SimpleNamespace(bfloat16=runtime_dtype)}):
+        out = model.infer(np.zeros((1, 3, 196, 196), dtype=np.float32))
+
+    np.testing.assert_allclose(out, values.astype(np.float32).reshape(196, 196))

@@ -33,9 +33,9 @@ _LUT_RGB = inferno_lut()
 
 def preprocess(image_rgb: np.ndarray, size: int) -> np.ndarray:
     """``[H, W, 3]`` uint8 RGB -> normalized ``[1, 3, size, size]`` float32 (the image is resized to a square)."""
-    import cv2
-
     if image_rgb.shape[:2] != (size, size):
+        import cv2
+
         interpolation = cv2.INTER_AREA if min(image_rgb.shape[:2]) > size else cv2.INTER_CUBIC
         image_rgb = cv2.resize(image_rgb, (size, size), interpolation=interpolation)
     x = (image_rgb.astype(np.float32) / 255.0 - IMAGE_MEAN) / IMAGE_STD
