@@ -36,8 +36,10 @@ def test_one_function_chunks_largest_first_and_only_samples_last_call():
     assert [kw['compute_logits'] for _, _, kw in runner.calls] == [False, False, False, True]
 
 
-def test_context_failure_happens_before_execution():
+@pytest.mark.parametrize("sizes", [(), (1,), (1, 3, 8)])
+def test_context_failure_happens_before_execution(sizes):
     runner = RecordingRunner()
+    runner._batch_prefill_sizes = sizes
     with pytest.raises(ValueError, match='capacity'):
         runner._prefill([1, 2], start=63)
     assert runner.calls == []
