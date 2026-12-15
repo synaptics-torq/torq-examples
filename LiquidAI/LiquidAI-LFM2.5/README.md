@@ -83,18 +83,9 @@ format + system-prompt warm-up (drop it for a base/completion model). Run
 
 ## Model notes
 
-LFM2.5 is a hybrid conv + attention model: each layer is either a depthwise 1D
-conv block (sliding `past_conv.N` state `[1, 1024, 3]`) or an attention block
-(per-layer combined KV cache `[1, 256, 16, 64]` — 256-token window × 8 KV heads
-for K and V × 64 head-dim; models before v2.4.0 use `[1, 16, 256, 64]`). The 230M build has 14 layers (8 conv + 6 attention); the
-350M build has 16 layers (9 conv + 7 attention).
+LFM2.5 combines depthwise 1D convolution and attention. The 230M build has 8 convolution blocks and 6 attention blocks. The 350M build has 9 convolution blocks and 7 attention blocks. At context capacity 256, the 230M build keeps convolution state of shape `[1, 1024, 3]` and a per-layer KV cache of shape `[1, 16, 256, 64]` in symbolic exports. Single-token exports use `[1, 256, 16, 64]`. The runner infers the cache row axis from the VMFB signature.
 
-The new exporter's body VMFB takes three non-cache inputs — `token_embedding`
-`[1, 1, 1024]`, `position_ids` `[1, 1]`, and a fixed all-ones
-`attention_mask` `[1, 256]` sized at the compiled KV-cache window —
-followed by the per-layer cache inputs. The shared runner builds all of them
-(shapes, dtypes and the mask value) from the model's reflection metadata, so
-legacy two-input exports keep working unchanged.
+The symbolic 230M decoder takes `token_embedding` of shape `[1, S, 1024]` and `position_ids` of shape `[1, 1]`, followed by the per-layer cache inputs. The runner reads the supported values of `S` from VMFB reflection. For single-token exports that take an `attention_mask` input, the runner fills it with ones at the compiled context capacity.
 
 The runner (`src/runner.py`) is a thin subclass of the shared
 [`DecoderOnlyLLMRunner`](../../utils/llm.py); it only supplies the LFM2.5 ChatML

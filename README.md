@@ -117,10 +117,10 @@ Run `python src/infer.py -h` to see all available inference options.
 
 Build the model on the host with the [torq-tools batch-prefill exporter](https://github.com/synaptics-torq/torq-tools/blob/main/src/torq/models/README.md#batched-prefill). Copy the VMFBs, config, tokenizer files and any NumPy tables from the export's `compiled/` directory into one directory on the board. The MLIR files are optional diagnostics.
 
-Install the demo dependencies on the board as above. If the export uses a local compiler build, install the runtime wheel from the same source revision after installing the requirements:
+Install the demo dependencies on the board as above. For an export from a source build, install the runtime wheel from the same compiler revision. Pass the wheel alongside the requirements so pip can resolve the v3.0.0 runtime pin from the file.
 
 ```sh
-python -m pip install --force-reinstall --no-deps /path/to/torq_runtime-<version>-<platform>.whl
+python -m pip install -r requirements.txt /path/to/torq_runtime-3.0.0-cp312-cp312-manylinux_2_39_aarch64.whl
 ```
 
 For example, from the examples root, run a local LFM2.5 230M export:

@@ -571,20 +571,20 @@ class DecoderOnlyLLMRunner(ABC):
         if sample_next and not compute_logits:
             raise ValueError("sample_next=True requires compute_logits=True")
 
-        if self._batch_prefill_sizes:
-            if len(tokens) not in self._batch_prefill_sizes:
-                raise ValueError(f"unsupported token count {len(tokens)}; compiled sizes are {self._batch_prefill_sizes}")
-            if self._token_embeddings is not None:
-                first = np.asarray(self._token_embeddings[tokens], dtype=self._emb_buf.dtype)[None, ...]
-            else:
-                first = np.asarray([tokens], dtype=self._id_buf.dtype)
-        elif len(tokens) == 1:
+        if len(tokens) == 1:
             if self._emb_buf is not None:
                 self._emb_buf[0, 0, :] = self._token_embeddings[tokens[0]]
                 first = self._emb_buf
             else:
                 self._id_buf[0, 0] = tokens[0]
                 first = self._id_buf
+        elif self._batch_prefill_sizes:
+            if len(tokens) not in self._batch_prefill_sizes:
+                raise ValueError(f"unsupported token count {len(tokens)}; compiled sizes are {self._batch_prefill_sizes}")
+            if self._emb_buf is not None:
+                first = np.asarray(self._token_embeddings[tokens], dtype=self._emb_buf.dtype)[None, ...]
+            else:
+                first = np.asarray([tokens], dtype=self._id_buf.dtype)
         else:
             raise ValueError("a static decoder accepts one token per step")
 
@@ -659,10 +659,10 @@ class DecoderOnlyLLMRunner(ABC):
         if not tokens:
             # Nothing to feed: return without consuming a cache slot
             return 0, start
+        if start < 0 or start + len(tokens) > self._max_seq_len:
+            raise ValueError("prompt exceeds decoder context capacity")
         pos = start
         if self._batch_prefill_sizes:
-            if start < 0 or start + len(tokens) > self._max_seq_len:
-                raise ValueError("prompt exceeds decoder context capacity")
             consumed, tok = 0, 0
             while consumed < len(tokens):
                 _raise_if_stopped(should_stop)

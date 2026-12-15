@@ -84,6 +84,4 @@ The model files on Hugging Face come from one
 torq-export-model qwen -s qwen3-0.6b
 ```
 
-It writes `transformer.vmfb`, `lm_head.vmfb.trim` and the host files to
-`models/<hf-repo>/export/torq/quantized/static/`. Pass that `transformer.vmfb`
-with `-m` to use your own build.
+It writes `transformer.vmfb`, `lm_head.vmfb.trim`, and the runtime sidecars to `models/<hf-repo>/export/onnx/quantized/static/compiled/`. Pass the path to that `transformer.vmfb` with `-m` to use your own build.
