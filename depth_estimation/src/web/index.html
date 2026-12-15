@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Depth Anything V2 on Torq</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0e1116; color: #e6e9ef; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { padding: 18px 24px 6px; }
+  h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  header p { margin: 4px 0 0; color: #9aa3b2; }
+  main { display: flex; flex-wrap: wrap; gap: 20px; padding: 16px 24px 8px; }
+  figure { margin: 0; flex: 1 1 320px; max-width: 560px; }
+  figcaption { color: #9aa3b2; font-size: 13px; margin-bottom: 6px; }
+  canvas { width: 100%; aspect-ratio: 1; display: block; background: #171b22; border-radius: 6px; }
+  #stats { display: flex; flex-wrap: wrap; gap: 12px; padding: 8px 24px 4px; }
+  .stat { background: #171b22; border-radius: 6px; padding: 10px 16px; min-width: 150px; }
+  .stat b { display: block; font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat span { color: #9aa3b2; font-size: 13px; }
+  #bar { padding: 8px 24px 20px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  button, select { font: inherit; color: inherit; background: #222834; border: 1px solid #343c4b; border-radius: 6px; padding: 7px 14px; cursor: pointer; }
+  button:hover, select:hover { background: #2b3342; }
+  button:focus-visible, select:focus-visible { outline: 2px solid #7aa7ff; outline-offset: 2px; }
+  #msg { color: #f0b35e; }
+  video { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Depth Anything V2 Small on the __BACKEND__</h1>
+  <p>Webcam frames are cropped to a square, resized in the browser and sent to the board; the depth map comes back.</p>
+</header>
+<main>
+  <figure><figcaption>Camera, as sent to the board (<span class="dims"></span>)</figcaption><canvas id="cam"></canvas></figure>
+  <figure><figcaption>Depth (bright = near)</figcaption><canvas id="depth"></canvas></figure>
+</main>
+<div id="stats">
+  <div class="stat"><b id="fps">–</b><span>frames per second</span></div>
+  <div class="stat"><b id="npu">–</b><span>inference, ms</span></div>
+  <div class="stat"><b id="rt">–</b><span>camera to depth, ms</span></div>
+  <div class="stat"><b id="wait">–</b><span>wait for the model, ms</span></div>
+  <div class="stat"><b id="n">0</b><span>frames</span></div>
+</div>
+<div id="bar">
+  <button id="toggle">Pause</button>
+  <label id="modelrow">Model input <select id="model"></select></label>
+  <label>Colours <select id="cmap"><option value="inferno">Inferno</option><option value="gray">Grey</option></select></label>
+  <label>Camera <select id="camsel"></select></label>
+  <span id="msg"></span>
+</div>
+<video id="video" autoplay playsinline muted></video>
+<script>
+const MODELS = __MODELS__;                       // [{name, size}], the first one is the default
+const video = document.getElementById('video');
+const cam = document.getElementById('cam'), cctx = cam.getContext('2d', { willReadFrequently: true });
+const depth = document.getElementById('depth'), dctx = depth.getContext('2d');
+const dec = document.createElement('canvas'), decx = dec.getContext('2d', { willReadFrequently: true });
+const el = id => document.getElementById(id);
+const msg = t => { el('msg').textContent = t; };
+
+// Inferno control points, interpolated to 256 entries.
+const STOPS = [[0,0,4],[40,11,84],[101,21,110],[159,42,99],[212,72,66],[245,125,21],[250,193,39],[252,255,164]];
+const LUT = { inferno: new Uint8Array(768), gray: new Uint8Array(768) };
+for (let i = 0; i < 256; i++) {
+  const t = i / 255 * (STOPS.length - 1), k = Math.min(Math.floor(t), STOPS.length - 2), f = t - k;
+  for (let c = 0; c < 3; c++) {
+    LUT.inferno[i * 3 + c] = Math.round(STOPS[k][c] + (STOPS[k + 1][c] - STOPS[k][c]) * f);
+    LUT.gray[i * 3 + c] = i;
+  }
+}
+
+// One frame runs on the board while the next is already on its way: its upload and decoding overlap the inference,
+// so the frame rate is set by the model alone. The board reports how long each frame waited for the model (or how
+// long the model sat idle); `delay` is tuned from that so a frame arrives just before the model is free and is fresh.
+const MAX_INFLIGHT = 2, MARGIN = 15;
+let S = MODELS[0].size, model = MODELS[0].name;
+let running = true, inflight = 0, seq = 0, shown = 0, frames = 0, fps = 0, lastDepth = null;
+let delay = 0, nextSendAt = 0, timer = null, shownAt = [];
+
+function useModel(name) {
+  const m = MODELS.find(x => x.name === name) || MODELS[0];
+  model = m.name; S = m.size;
+  for (const c of [cam, depth, dec]) { c.width = S; c.height = S; }
+  document.querySelectorAll('.dims').forEach(e => { e.textContent = S + '×' + S; });
+  shownAt = []; delay = 0; lastDepth = null; shown = seq;   // drop replies of the previous model
+}
+
+function grab() {
+  const w = video.videoWidth, h = video.videoHeight;
+  if (!w || !h) return false;
+  const side = Math.min(w, h);
+  cctx.drawImage(video, (w - side) / 2, (h - side) / 2, side, side, 0, 0, S, S);
+  return true;
+}
+
+function paint(bytes) {
+  const lut = LUT[el('cmap').value], img = dctx.createImageData(S, S), d = img.data;
+  for (let i = 0, j = 0; i < bytes.length; i++, j += 4) {
+    const v = bytes[i] * 3;
+    d[j] = lut[v]; d[j + 1] = lut[v + 1]; d[j + 2] = lut[v + 2]; d[j + 3] = 255;
+  }
+  dctx.putImageData(img, 0, 0);
+}
+
+function schedule() {
+  if (timer || !running || inflight >= MAX_INFLIGHT) return;
+  timer = setTimeout(() => { timer = null; send(); }, Math.max(0, nextSendAt - performance.now()));
+}
+
+async function send() {
+  if (!running || inflight >= MAX_INFLIGHT) return;
+  if (!grab()) { nextSendAt = performance.now() + 100; return schedule(); }
+  const id = ++seq, t0 = performance.now(), sentModel = model, size = S;
+  inflight++;
+  const blobReady = new Promise(r => cam.toBlob(r, 'image/jpeg', 0.8));
+  schedule();                                   // the frame after this one may follow while this one is in flight
+  try {
+    const res = await fetch('infer?m=' + encodeURIComponent(sentModel), { method: 'POST', body: await blobReady });
+    if (!res.ok) throw new Error(await res.text());
+    const wait = parseFloat(res.headers.get('X-Wait-Ms')), idle = parseFloat(res.headers.get('X-Idle-Ms'));
+    const bmp = await createImageBitmap(await res.blob());
+    const t1 = performance.now();
+    delay = Math.min(1000, Math.max(0, delay + 0.5 * (wait - idle - MARGIN)));
+    nextSendAt = t1 + delay;
+    if (id > shown && sentModel === model) {
+      shown = id;
+      decx.drawImage(bmp, 0, 0, size, size);
+      const px = decx.getImageData(0, 0, size, size).data;
+      lastDepth = new Uint8Array(size * size);
+      for (let i = 0; i < lastDepth.length; i++) lastDepth[i] = px[i * 4];
+      paint(lastDepth);
+      shownAt.push(t1);                                     // frame rate over the last 3 seconds
+      while (shownAt.length > 2 && t1 - shownAt[0] > 3000) shownAt.shift();
+      fps = shownAt.length > 1 ? (shownAt.length - 1) * 1000 / (t1 - shownAt[0]) : 0;
+      frames++;
+      el('fps').textContent = fps ? fps.toFixed(1) : '–';
+      el('npu').textContent = Math.round(parseFloat(res.headers.get('X-Infer-Ms')));
+      el('rt').textContent = Math.round(t1 - t0);
+      el('wait').textContent = Math.round(wait);
+      el('n').textContent = frames;
+    }
+    msg('');
+  } catch (e) {
+    msg('Board error: ' + e.message); shownAt = []; nextSendAt = performance.now() + 500;
+  } finally { inflight--; schedule(); }
+}
+
+function loop() { if (running) grab(); schedule(); requestAnimationFrame(loop); }   // live camera view + keeps frames going
+
+async function start(deviceId) {
+  if (video.srcObject) video.srcObject.getTracks().forEach(t => t.stop());
+  const constraints = { audio: false, video: deviceId ? { deviceId: { exact: deviceId } } : { width: { ideal: 640 }, height: { ideal: 480 } } };
+  video.srcObject = await navigator.mediaDevices.getUserMedia(constraints);
+  await video.play();
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  const cur = video.srcObject.getVideoTracks()[0].getSettings().deviceId;
+  el('camsel').innerHTML = devs.map((d, i) => `<option value="${d.deviceId}" ${d.deviceId === cur ? 'selected' : ''}>${d.label || 'Camera ' + (i + 1)}</option>`).join('');
+}
+
+el('toggle').onclick = () => { running = !running; shownAt = []; nextSendAt = 0; el('toggle').textContent = running ? 'Pause' : 'Resume'; schedule(); };
+el('model').innerHTML = MODELS.map(m => `<option value="${m.name}">${m.size}×${m.size}</option>`).join('');
+el('model').onchange = e => useModel(e.target.value);
+if (MODELS.length < 2) el('modelrow').style.display = 'none';
+el('cmap').onchange = () => { if (lastDepth) paint(lastDepth); };
+el('camsel').onchange = e => start(e.target.value).catch(err => msg('Camera error: ' + err.message));
+useModel(model);
+
+if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+  msg('This page needs https (or localhost) to use the camera.');
+} else {
+  start().then(loop).catch(err => msg('Camera error: ' + err.message));
+}
+</script>
+</body>
+</html>

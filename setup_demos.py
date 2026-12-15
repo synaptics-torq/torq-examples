@@ -34,6 +34,7 @@ DEMOS = [
     "LiquidAI-LFM2-VL-450M",
     "object_detection",
     "pose_estimation",
+    "depth_estimation",
     "face_id",
     "EmbeddingGemma-2",
 ]
@@ -138,6 +139,9 @@ def setup_demo(
         elif name == "pose_estimation":
             from pose_estimation.setup_demo import setup_pose_estimation
             setup_pose_estimation(model_version=model_version, no_update=no_update)
+        elif name == "depth_estimation":
+            from depth_estimation.setup_demo import setup_depth_estimation
+            setup_depth_estimation(model_version=model_version, no_update=no_update)
         elif name == "face_id":
             from Face_ID.setup_demo import setup_face_id
             setup_face_id()
