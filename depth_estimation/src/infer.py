@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from depth_estimation.src.common import add_cpu_args, add_size_arg, load_model, resolve_model_path
+from depth_estimation.src.common import add_cpu_args, add_size_arg, load_model, resolve_model_path, resolve_sizes
 from depth_estimation.src.depth import DepthRange, colorize
 from utils.log import configure_logging
 from utils.runtime import cleanup_npu_after_inference
@@ -16,11 +16,11 @@ from utils.version import warn_if_runtime_mismatch
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Estimate relative depth for an image with Depth Anything V2.")
+    parser = argparse.ArgumentParser(description="Estimate depth for an image.")
     parser.add_argument("--image", required=True)
     parser.add_argument(
         "--model", default=None,
-        help="Path to the model (.vmfb, or .onnx with --cpu; default: the one setup_demo.py downloads for --size)",
+        help="Path to the model (.vmfb, or .onnx or .tflite with --cpu; default: the one setup_demo.py downloads for --size)",
     )
     add_size_arg(parser)
     add_cpu_args(parser)
@@ -48,11 +48,12 @@ def main():
     if bgr is None:
         parser.error(f"could not read image '{args.image}'")
 
+    resolve_sizes(parser, args)
     model = load_model(args, resolve_model_path(parser, args, args.size), args.size)
     try:
         depth = model.infer_rgb(bgr[..., ::-1])
         print(f"Inference: {model.infer_time_ms:.1f} ms ({'CPU' if args.cpu else 'NPU'}, {args.size}x{args.size})")
-        print(f"Relative depth: {depth.min():.3f} (far) .. {depth.max():.3f} (near)")
+        print(model.describe(depth))
 
         depth_u8 = cv2.resize(DepthRange().to_uint8(depth), (bgr.shape[1], bgr.shape[0]), interpolation=cv2.INTER_LINEAR)
         out = np.repeat(depth_u8[..., None], 3, axis=-1) if args.gray else colorize(depth_u8, bgr=True)

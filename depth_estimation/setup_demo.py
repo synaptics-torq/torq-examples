@@ -15,39 +15,57 @@ logger = logging.getLogger("depth_estimation.setup")
 
 _DEPTH_HF_REPO_MAP: Final[dict[str, str]] = {
     "small": "Synaptics/depth-anything-v2-small-w8a8-torq",
+    "yolo26n": "Synaptics/yolo26n-depth-int8-torq",
 }
 _DEFAULT_MODELS: Final[list[str]] = ["small"]
-# Square input sides the repo ships a model for. The .vmfb runs on the NPU; the .onnx is the same
-# graph for the CPU option.
-SIZES: Final[tuple[int, ...]] = (196, 252)
-DEFAULT_SIZE: Final[int] = 196
-_INFO_FILENAME: Final[str] = "depth_anything.json"
+# Square input sides each repo ships a model for; the first one is the default.
+SIZES: Final[dict[str, tuple[int, ...]]] = {"small": (196, 252), "yolo26n": (448,)}
 
 
-def model_filename(size: int, *, cpu: bool = False) -> str:
+def model_filename(size: int, *, cpu: bool = False, model: str = "small") -> str:
+    """The .vmfb runs on the NPU; the other file is the same model for the CPU option."""
+    if model == "yolo26n":
+        return f"yolo26n_depth_{size}.{'tflite' if cpu else 'vmfb'}"
     return f"depth_anything_v2_small_{size}.{'onnx' if cpu else 'vmfb'}"
 
 
-_REQUIRED_FILES: Final[tuple[str, ...]] = (
-    *(model_filename(size, cpu=cpu) for size in SIZES for cpu in (False, True)),
-    _INFO_FILENAME,
-)
+_REQUIRED_FILES: Final[dict[str, tuple[str, ...]]] = {
+    "small": (
+        *(model_filename(size, cpu=cpu) for size in SIZES["small"] for cpu in (False, True)),
+        "depth_anything.json",
+    ),
+    "yolo26n": (
+        *(model_filename(size, cpu=cpu, model="yolo26n") for size in SIZES["yolo26n"] for cpu in (False, True)),
+        *(f"yolo26n_depth_{size}.json" for size in SIZES["yolo26n"]),
+    ),
+}
+
+
+def required_files(repo: str | Path) -> tuple[str, ...]:
+    """The files of a repo id, or of the directory it was downloaded to."""
+    name = Path(repo).name
+    for model, repo_id in _DEPTH_HF_REPO_MAP.items():
+        if Path(repo_id).name == name:
+            return _REQUIRED_FILES[model]
+    return _REQUIRED_FILES["small"]
 
 
 def default_model_path(
-    size: int = DEFAULT_SIZE,
+    size: int | None = None,
     *,
     cpu: bool = False,
+    model: str = "small",
     base_dir: str | Path | None = None,
 ) -> Path:
-    """The model file setup downloads for ``size`` (NPU build, or the ONNX file with ``cpu``)."""
+    """The model file setup downloads for ``size`` (NPU build, or the CPU file with ``cpu``)."""
     if base_dir is None:
         base_dir = default_models_dir()
-    return Path(base_dir) / _DEPTH_HF_REPO_MAP["small"] / model_filename(size, cpu=cpu)
+    filename = model_filename(size or SIZES[model][0], cpu=cpu, model=model)
+    return Path(base_dir) / _DEPTH_HF_REPO_MAP[model] / filename
 
 
 def _has_depth_estimation_files(model_dir: Path) -> bool:
-    return all((Path(model_dir) / filename).exists() for filename in _REQUIRED_FILES)
+    return all((Path(model_dir) / filename).exists() for filename in required_files(model_dir))
 
 
 def _download_depth_estimation(
@@ -57,11 +75,12 @@ def _download_depth_estimation(
     revision: str | None = None,
 ) -> list[str]:
     """Download the depth estimation models; return the manifest file list."""
-    for filename in _REQUIRED_FILES:
+    filenames = required_files(repo_id)
+    for filename in filenames:
         if not hf_file_exists(repo_id, filename, revision=revision):
             raise FileNotFoundError(f"Required file '{filename}' not found in {repo_id}")
         download_from_hf(repo_id, filename, base_dir=base_dir, revision=revision)
-    return list(_REQUIRED_FILES)
+    return list(filenames)
 
 
 def download_depth_estimation(
