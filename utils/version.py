@@ -10,8 +10,8 @@ tagged the same way: a checkout of examples ``2.2.0`` downloads (and maintains)
 the models at tag ``v2.2.0`` (or, when the repo has no such tag, the newest
 tag of the same release series, ``v2.2.*``).
 
-The torq-runtime must match ``VERSION`` exactly (pinned in requirements.txt;
-inference warns otherwise). Model compatibility is judged on ``major.minor``
+The runtime for the published demos is pinned to ``VERSION`` in requirements.txt.
+Local exports can use the runtime from their compiler build. Published model compatibility is judged on ``major.minor``
 only: upstream guarantees that patch releases do not break compatibility, so
 torq-runtime ``2.3.1`` with ``VERSION`` ``2.3.1`` runs models tagged ``v2.3.*``.
 
@@ -142,8 +142,9 @@ def warn_if_runtime_mismatch() -> None:
         return
     if current is not None and runtime != current.lstrip("v"):
         logger.warning(
-            "torq-runtime %s is installed but torq-examples %s requires "
-            "torq-runtime==%s; run `pip install -r requirements.txt`.",
+            "torq-runtime %s is installed. torq-examples %s was tested with "
+            "torq-runtime==%s for its published models. Use the runtime from "
+            "the matching compiler build for local exports.",
             runtime, current, current.lstrip("v"),
         )
 

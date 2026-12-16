@@ -4,9 +4,7 @@
 """First-run model resolution and download regressions."""
 
 import argparse
-import importlib.util
 import logging
-from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -88,30 +86,3 @@ def test_first_run_repair_preserves_manifest_version(tmp_path):
     revision.assert_called_once_with(repo_id, revision="v1")
     assert model.read_text() == "v1"
     assert read_manifest(model_dir)["version"] == "v1"
-
-
-def test_liquid_download_updates_prefill_on_existing_copy(tmp_path):
-    path = Path(__file__).resolve().parents[1] / "LiquidAI/LiquidAI-LFM2.5/setup_demo.py"
-    spec = importlib.util.spec_from_file_location("liquid_setup", path)
-    setup = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(setup)
-
-    def download(repo_id, filename, *, base_dir, revision=None):
-        target = base_dir / repo_id / filename
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(filename)
-        return target
-
-    with (
-        mock.patch.object(model_setup, "get_hf_revision", return_value="same-sha"),
-        mock.patch.object(setup, "hf_file_exists", return_value=True),
-        mock.patch.object(setup, "download_from_hf", side_effect=download),
-    ):
-        model_dir = setup.download_liquid(base_dir=tmp_path)["default"]
-        setup.download_liquid(base_dir=tmp_path, enable_prefill=True)
-        prefill = model_dir / "transformer_prefill.vmfb"
-        assert prefill.exists()
-        assert prefill.name in read_manifest(model_dir)["files"]
-        setup.download_liquid(base_dir=tmp_path, enable_prefill=False)
-        assert prefill.exists()
-        assert prefill.name not in read_manifest(model_dir)["files"]

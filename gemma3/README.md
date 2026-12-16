@@ -26,9 +26,9 @@ The demo has three models:
 
 | Name | Hugging Face repo | Model |
 |---|---|---|
-| `instruct-int4-gptq` (default) | `Synaptics/gemma-3-270-GPTQ-int4-it-torq` | Instruct, INT4 weights (GPTQ, block size 32), separate LM head (`transformer.vmfb`, `lm_head.vmfb.trim`), no batched prefill model |
-| `instruct` | `Synaptics/gemma-3-270m-it-torq` | Instruct, with a batched prefill model |
-| `base` | `Synaptics/gemma-3-270m-torq` | Base, with a batched prefill model |
+| `instruct-int4-gptq` (default) | `Synaptics/gemma-3-270-GPTQ-int4-it-torq` | Instruct, INT4 weights (GPTQ, block size 32) |
+| `instruct` | `Synaptics/gemma-3-270m-it-torq` | Instruct |
+| `base` | `Synaptics/gemma-3-270m-torq` | Base |
 
 To set up another model, give its name to the demo's setup:
 
@@ -42,19 +42,10 @@ By default the demo downloads the model version matching this repo's `VERSION` f
 
 ```sh
 cd gemma3
-python setup_demo.py --model-version v2.3.0
+python setup_demo.py --model-version v3.0.0
 ```
 
 A pinned version is kept in sync with its own tag but never upgraded. `--no-update` skips model tracking entirely (no `.manifest.json`), at your own risk.
-
-By default setup does **not** download the optional batched prefill model. To also fetch and track `transformer_prefill.vmfb`, pass `--with-batch-prefill`:
-
-```sh
-cd gemma3
-python setup_demo.py --with-batch-prefill
-```
-
-`transformer_prefill.vmfb` is an extra model, so it uses more memory, and its prompt-chunk size is fixed to 64 tokens. It is a no-op with a warning for repos that have no prefill model. Re-running setup without the flag removes it from tracking (the local file is kept but no longer checked or refreshed).
 
 ## Running
 
@@ -70,9 +61,8 @@ python src/infer.py
 > [!NOTE]
 > The demo defaults to the DMA/dmabuf allocator with device I/O enabled. Use `--tda cpu` to run with the CPU allocator, or `--no-device-io` to pass user inputs as NumPy arrays.
 
-> [!TIP]
-> When the model directory contains a `transformer_prefill.vmfb` (a fixed-size batched prefill model exported alongside `transformer.vmfb`), the demo picks it up automatically: complete prompt chunks run through the prefill model and only the final prompt unit uses the LM head, so time-to-first-token drops sharply.
-> Any prompt remainder and all generated tokens still use `transformer.vmfb`, and both paths share the same KV cache. Use `--batch-prefill-model PATH` to point at a specific prefill model, or `--no-batch-prefill-model` to force single-token prompt prefill.
+> [!IMPORTANT]
+> Torq v3.0.0 removes support for separate fixed-size `transformer_prefill.vmfb` models. The regular `transformer.vmfb` now supports dynamic batch sizes. Use `--no-batch-prefill` to force single-token prefill.
 
 Type `exit` or `quit` to stop the chat session. While an answer is being generated, press <kbd>Ctrl</kbd> + <kbd>C</kbd> or <kbd>Ctrl</kbd> + <kbd>D</kbd> to interrupt it and return to the prompt.
 
@@ -93,18 +83,14 @@ Run `python src/validate.py -h` to see all available validation options.
 
 ## Build the model
 
-The instruct model on Hugging Face (`Synaptics/gemma-3-270-GPTQ-int4-it-torq`)
-comes from one [torq-tools](https://github.com/synaptics-torq/torq-tools) command
-(see its `src/torq/models/gemma3/README.md`):
+Use the current torq-tools exporter to build Gemma 3 270M instruct with the GPTQ checkpoint from `Synaptics/gemma-3-270-GPTQ-int4-it-torq`.
 
 ```sh
 torq-export-model gemma3 --instruct-model --trim-vocab
 ```
 
-The command quantizes the weights to INT4 with the GPTQ checkpoint of the model
-repository and compiles with the stream-schedule prefetch. It writes
-`transformer.vmfb`, `transformer_prefill.vmfb`, `lm_head.vmfb.trim` and the host
-files to `models/google/gemma-3-270m-it/export/trim/split_lm_head/quantized/static/compiled/`.
-Copy that directory to the board and pass its `transformer.vmfb` with `-m` to
-use your own build. The demo picks up `transformer_prefill.vmfb` (see the tip
-in [Running](#running)).
+The command writes `transformer.vmfb`, `lm_head.vmfb.trim` and the host files to `models/google/gemma-3-270m-it/export/trim/split_lm_head/quantized/static/compiled/`. With a compiler that supports dynamic batched prefill, the decoder handles both prefill and decode. Follow the [local export setup](../README.md#run-a-local-batch-prefill-export), then run from the board's examples root:
+
+```sh
+python gemma3/src/infer.py -m /path/to/bundle/transformer.vmfb --instruct-model --no-refresh
+```

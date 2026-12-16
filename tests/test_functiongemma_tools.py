@@ -282,13 +282,10 @@ def _tools_runner(script: dict[int, int], capacity: int = 64, tokenizer: TextTok
     runner._token_embeddings = None
     runner._token_id_lut = None
     runner._emb_buf = None
-    runner._prefill_emb_buf = None
     runner._id_buf = np.zeros((1, 1), dtype=np.int64)
-    runner._prefill_id_buf = None
     runner._pos_buf = np.zeros((1, 1), dtype=np.int64)
     runner._extra_step_inputs = []
-    runner._prefill_model = None
-    runner._prefill_size = None
+    runner._batch_prefill_sizes = ()
     runner._pending_token = None
     runner._cache_tokens = []
     runner._turn_pos = 0

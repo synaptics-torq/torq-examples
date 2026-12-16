@@ -25,12 +25,7 @@ python setup_demos.py LiquidAI-LFM2.5
 The model version defaults to the one matching this repo's `VERSION` file (see the
 [repo README](../../README.md) for the versioning scheme); `setup_demos.py` and the demo's
 `setup_demo.py` both support `--model-version` to pin a specific release tag and `--no-update`
-to skip model tracking entirely. By default setup does **not** download the optional
-batched prefill model; pass `--with-batch-prefill` to also fetch and track
-`transformer_prefill.vmfb` (an extra model, so it uses more memory, with a fixed
-64-token prompt chunk size; a no-op with a warning for repos that have no prefill
-model). Re-running setup without the flag removes it from tracking (the local file
-is kept but no longer checked or refreshed).
+to skip model tracking entirely.
 
 This fetches the artifacts from
 [`Synaptics/LiquidAI-LFM2.5-230M`](https://huggingface.co/Synaptics/LiquidAI-LFM2.5-230M)
@@ -39,7 +34,6 @@ into `models/Synaptics/LiquidAI-LFM2.5-230M/`:
 ```
 models/Synaptics/LiquidAI-LFM2.5-230M/
 ├── transformer.vmfb           ← decoder body (hidden output, 256-token KV cache)
-├── transformer_prefill.vmfb   ← optional: batched prefill build (setup only downloads it with the --with-batch-prefill flag)
 ├── lm_head.vmfb               ← standalone lm_head (hidden -> logits; skipped during prefill)
 ├── token_embeddings.npy       ← CPU-side embedding LUT
 ├── config.json
@@ -53,11 +47,11 @@ models/Synaptics/LiquidAI-LFM2.5-230M/
 > [!NOTE]
 > The `230m-w8a8`/`350m-w8a8` models come from the
 > [`LiquidAI-LFM2.5-*-w8a8-torq`](https://huggingface.co/Synaptics/models?search=LFM2.5-w8a8)
-> repos (the new exporter's SL2619 w8a8 builds). Besides `transformer.vmfb`
-> and `lm_head.vmfb` they publish a batched prefill model in
-> `transformer_prefill.vmfb`, which setup downloads with the `--with-batch-prefill` flag.
+> repos (the SL2619 w8a8 builds).
 
 ## Running
+
+To run a local torq-tools export, see [Run a local batch-prefill export](../../README.md#run-a-local-batch-prefill-export). The demo automatically uses the chunk sizes from a dynamic `transformer.vmfb`.
 
 The decoder is split into a **body** (decoder minus lm_head → hidden state) and a
 standalone **lm_head** (hidden → logits). The `[1024, 65536]` lm_head MatMul
@@ -84,31 +78,14 @@ format + system-prompt warm-up (drop it for a base/completion model). Run
 > `--tda cpu` to run with the CPU allocator, or `--no-device-io` to pass user
 > inputs as NumPy arrays.
 
-> [!TIP]
-> When the model directory contains a `transformer_prefill.vmfb` (a fixed-size
-> batched prefill model exported alongside `transformer.vmfb`), the demo picks
-> it up automatically: complete prompt chunks run through the prefill model and
-> only the final prompt unit samples a token, so time-to-first-token drops
-> sharply. The prefill build has the lm_head baked in for its final position.
-> Any prompt remainder and all generated tokens still use `transformer.vmfb`,
-> and both paths share the same KV cache. Use `--batch-prefill-model PATH` to point
-> at a specific prefill model, or `--no-batch-prefill-model` to force single-token
-> prompt prefill.
+> [!IMPORTANT]
+> Torq v3.0.0 removes support for separate fixed-size `transformer_prefill.vmfb` models. The regular `transformer.vmfb` now supports dynamic batch sizes. Use `--no-batch-prefill` to force single-token prefill.
 
 ## Model notes
 
-LFM2.5 is a hybrid conv + attention model: each layer is either a depthwise 1D
-conv block (sliding `past_conv.N` state `[1, 1024, 3]`) or an attention block
-(per-layer combined KV cache `[1, 256, 16, 64]` — 256-token window × 8 KV heads
-for K and V × 64 head-dim; models before v2.4.0 use `[1, 16, 256, 64]`). The 230M build has 14 layers (8 conv + 6 attention); the
-350M build has 16 layers (9 conv + 7 attention).
+LFM2.5 combines depthwise 1D convolution and attention. The 230M build has 8 convolution blocks and 6 attention blocks. The 350M build has 9 convolution blocks and 7 attention blocks. At context capacity 256, the 230M build keeps convolution state of shape `[1, 1024, 3]` and a per-layer KV cache of shape `[1, 16, 256, 64]` in symbolic exports. Single-token exports use `[1, 256, 16, 64]`. The runner infers the cache row axis from the VMFB signature.
 
-The new exporter's body VMFB takes three non-cache inputs — `token_embedding`
-`[1, 1, 1024]`, `position_ids` `[1, 1]`, and a fixed all-ones
-`attention_mask` `[1, 256]` sized at the compiled KV-cache window —
-followed by the per-layer cache inputs. The shared runner builds all of them
-(shapes, dtypes and the mask value) from the model's reflection metadata, so
-legacy two-input exports keep working unchanged.
+The symbolic 230M decoder takes `token_embedding` of shape `[1, S, 1024]` and `position_ids` of shape `[1, 1]`, followed by the per-layer cache inputs. The runner reads the supported values of `S` from VMFB reflection. For single-token exports that take an `attention_mask` input, the runner fills it with ones at the compiled context capacity.
 
 The runner (`src/runner.py`) is a thin subclass of the shared
 [`DecoderOnlyLLMRunner`](../../utils/llm.py); it only supplies the LFM2.5 ChatML
