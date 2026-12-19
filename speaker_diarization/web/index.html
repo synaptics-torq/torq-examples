@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speaker diarization on SL2610</title>
+<style>
+:root{color-scheme:dark;--bg:#1a0f1f;--panel:#24172b;--line:#3a2a42;--ink:#fff;--mute:#c9bdd3;--rose:#ff8fa3;--dusk:#8f7aa8;--conf:#e9e4ee;--off:#4a3a52;
+--s0:#338ced;--s1:#e76624;--s2:#00a888;--s3:#f2c94c;--s4:#c58af9;--s5:#9aa0a6}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1240px;margin:0 auto;padding:24px max(4vw,16px) 40px}
+h1{font-size:clamp(28px,4vw,40px);font-weight:300;letter-spacing:-.02em;line-height:1.1;margin:0 0 6px}
+.sub{color:var(--mute);margin:0 0 18px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:14px}
+.controls{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:end}
+label{display:grid;gap:4px;font-size:14px;color:var(--mute)}
+select,button{font:16px system-ui,sans-serif;min-height:44px;border-radius:6px;border:1px solid var(--line);background:#120a16;color:var(--ink);padding:0 12px}
+button{background:var(--rose);color:#1a0f1f;border:0;font-weight:600;cursor:pointer;padding:0 20px}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button:disabled{opacity:.5;cursor:default}
+select:focus-visible,button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.seg{display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.seg button{background:transparent;color:var(--mute);border:0;border-radius:0;font-weight:400}
+.seg button[aria-pressed=true]{background:var(--dusk);color:#fff}
+.stages{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:14px;font-size:14px}
+.stage{padding:4px 10px;border-radius:999px;border:1px solid var(--line);color:var(--mute);white-space:nowrap}
+.stage.on{border-color:var(--rose);color:var(--ink)}
+.stage.done{background:var(--off);color:var(--ink)}
+.stage i{font-style:normal;font-size:12px;margin-left:6px;color:var(--mute)}
+#clock{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--mute)}
+.fig{position:relative;height:360px}
+.fig svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{fill:var(--ink);font:13px system-ui,sans-serif}
+audio{width:100%;margin-top:8px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5em,1fr));gap:14px}
+.figs div{border-top:1px solid var(--line);padding-top:6px}
+.big{font-size:clamp(28px,3.4vw,38px);font-weight:300;white-space:nowrap}
+.figs small{display:block;color:var(--mute);font-size:14px}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+@media(max-width:820px){.cols{grid-template-columns:minmax(0,1fr)}}
+.list{max-height:460px;overflow-y:auto}
+h3{font-size:15px;margin:0 0 8px}
+.turn{display:grid;grid-template-columns:4.2em 7.5em minmax(0,1fr);gap:8px;padding:6px 4px;border-bottom:1px solid var(--line);cursor:pointer}
+.turn.on{background:#3a2442}
+.turn time{color:var(--mute);font-variant-numeric:tabular-nums}
+.who{white-space:nowrap}
+.who i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+.rows{display:grid;gap:8px}
+.row{display:grid;grid-template-columns:8.5em minmax(0,1fr) 4.5em;gap:8px;align-items:center;font-size:14px}
+.row .v{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.track{height:16px;background:var(--off);border-radius:4px;display:flex;gap:2px;overflow:hidden}
+.track span{height:100%}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:14px;color:var(--mute);margin-top:8px}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:5px}
+.note{color:var(--mute);font-size:14px;max-width:80ch}
+.turn.partial .txt{font-style:italic;color:var(--mute)}
+.fix{color:var(--rose);margin-left:6px;font-style:normal}
+.msg{color:var(--rose);font-size:14px;min-height:1.4em;margin-top:8px}
+.ov{font-style:normal;font-size:12px;border:1px solid var(--conf);border-radius:4px;padding:0 4px;margin-right:6px;white-space:nowrap}
+.ov.three{border-color:var(--rose);color:var(--rose)}
+@media(max-width:560px){.turn{grid-template-columns:3.6em minmax(0,1fr)}.turn .txt{grid-column:1/-1}}
+</style>
+</head>
+<body>
+<main>
+<h1>Who spoke when, on the SL2610</h1>
+<p class="sub"><span class="segname">MelFastDiaPer v8</span> (<span class="segunit">NPU</span>) → RedimNet speaker embeddings (NPU) → clustering (CPU) → Moonshine transcription (NPU). All on the board.</p>
+
+<div class="panel">
+  <div class="controls">
+    <label>Mode<div class="seg" id="mode"><button data-mode="clip" aria-pressed="true">Whole clip</button><button data-mode="live" aria-pressed="false">Live stream</button></div></label>
+    <label>AMI meeting excerpt<select id="excerpt"></select></label>
+    <label>Microphone<div class="seg" id="mic"><button data-mic="ihm" aria-pressed="true">Headset mix</button><button data-mic="sdm" aria-pressed="false">Table mic</button></div></label>
+    <label>Speakers<select id="speakers"><option value="">Find automatically</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+    <button id="run">Run on the board</button>
+    <button id="again" class="ghost" hidden>Run again</button>
+  </div>
+  <div class="stages" id="stages"></div>
+  <div class="msg" id="msg" role="status"></div>
+</div>
+
+<div class="panel">
+  <div class="fig" id="timeline" role="img" aria-label="Speaker timeline: the true speakers and the board output"></div>
+  <div class="legend" id="legend"></div>
+  <audio id="audio" controls preload="auto"></audio>
+</div>
+
+<div class="panel">
+  <div class="figs" id="figs"></div>
+  <h3 style="margin-top:16px">Time on the board</h3>
+  <div class="rows" id="times"></div>
+  <div class="legend"><span><i style="background:var(--dusk)"></i>CPU</span><span><i style="background:var(--rose)"></i>NPU</span><span><i style="background:var(--conf)"></i>Model loads, clustering</span></div>
+</div>
+
+<div class="cols">
+  <div class="panel"><h3>Truth: AMI transcript</h3><div class="list" id="truth"></div></div>
+  <div class="panel"><h3>Board: speakers and Moonshine text</h3><div class="list" id="turns"></div></div>
+</div>
+
+<p class="note">The excerpts are 60 s from the AMI test set (3 or 4 people in each). The truth rows and the truth text come from the AMI manual annotations. WER compares all words in time order, without speakers, in lowercase and without punctuation. DER counts miss, false alarm and confusion over 10 ms frames, with no collar and with overlap. In "Live stream" mode, the board gets the audio at the speed of real time, as from a microphone, in steps of 2 s. A speaker label is shown 3 to 5 s after the speech (the shaded part of the timeline). When the clustering learns more, the board can change the speakers of older turns (marked ↺). "DER as first shown" counts the labels that the board showed first. "DER after corrections" counts the labels at the end. After the run, play the audio to see the stream again in step with it. The first 3 excerpts have 4 active speakers, little overlap and a good result. Over 17 such 1-minute test excerpts, the median DER with automatic speaker count was 25.5% with segmentation-3.0 (headset mix, host). On full 30-minute meetings it is <span class="factder">17.0%</span>, because the clustering has more speech to learn each voice.</p>
+<p class="note"><b>Overlap.</b> The last 2 excerpts have much overlap: people speak at the same time. The "Overlap" row of the timeline shows where 2 people (light) or 3 or more people (rose) speak at once. The light bands over the board rows mark the same times. The segmentation model can show at most 2 speakers at the same time, so with 3 or more people, at least one person is missed. With 2 people, the board shows both in about <span class="factshown">60%</span> of the overlap time (full test set). The board has one mixed audio signal: in overlap, the Moonshine words can mix the voices or miss one, and in live mode the text line stays with the person who started first. Lines with overlap have a "2 at once" or "3+ at once" tag. On the full AMI test set, overlap is 12% of the time but gives about half of the DER (<span class="factov">8.9 of 17.0</span> points, headset mix).</p>
+</main>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const COLORS = ['var(--s0)', 'var(--s1)', 'var(--s2)', 'var(--s3)', 'var(--s4)', 'var(--s5)'];
+const STAGES = {
+  clip: [['segmentation', 'Segmentation', 'CPU'], ['embedding', 'Speaker embeddings', 'NPU'], ['clustering', 'Clustering', 'CPU'], ['transcription', 'Transcription', 'NPU']],
+  live: [['loading', 'Load the models', 'CPU, NPU'], ['streaming', 'Live: speakers and text', 'CPU, NPU']],
+};
+/* The segmentation model of this server (from /api/info), and its AMI test figures:
+   full meetings, headset mix, step 2 s, demo turn settings (host). */
+const SEG = {name: 'MelFastDiaPer v8', unit: 'NPU'};
+const SEG_FACTS = {
+  'segmentation-3.0': {der: '17.0%', shown: '60%', ov: '8.9 of 17.0'},
+  'MelFastDiaPer v8': {der: '17.5%', shown: '69%', ov: '8.8 of 17.5'},
+};
+const segColor = () => SEG.unit === 'NPU' ? 'var(--rose)' : 'var(--dusk)';
+function showSegModel(info) {
+  Object.assign(SEG, {name: info.seg_name, unit: info.seg_unit});
+  STAGES.clip[0][2] = SEG.unit;
+  const facts = SEG_FACTS[SEG.name] || {};
+  const fill = (cls, text) => document.querySelectorAll(`.${cls}`).forEach(e => e.textContent = text);
+  fill('segname', SEG.name);
+  fill('segunit', SEG.unit);
+  for (const key of ['der', 'shown', 'ov']) fill(`fact${key}`, facts[key] || '?');
+}
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const fmt = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+const pressed = id => document.querySelector(`#${id} [aria-pressed=true]`);
+let clips = [], clip = null, mode = 'clip', state = null, view = null, mapping = {}, poll = null, synced = null;
+
+/* Diarization error rate over 10 ms frames, and the best output -> truth speaker mapping. */
+function frames(turns, n) {
+  const k = Math.max(0, ...turns.map(t => t[2])) + 1, out = Array.from({length: k}, () => new Uint8Array(n));
+  turns.forEach(([a, b, s]) => out[s].fill(1, Math.round(a * 100), Math.min(n, Math.round(b * 100))));
+  return out;
+}
+function bestMapping(ov, nh, nr) {
+  let best = -1, map = {};
+  const walk = (h, used, sum, cur) => {
+    if (h === nh) { if (sum > best) { best = sum; map = {...cur}; } return; }
+    walk(h + 1, used, sum, cur);
+    for (let r = 0; r < nr; r++) if (!used.has(r)) { used.add(r); cur[h] = r; walk(h + 1, used, sum + ov[h][r], cur); delete cur[h]; used.delete(r); }
+  };
+  walk(0, new Set(), 0, {});
+  return [map, best];
+}
+function score(ref, hyp, duration) {
+  const n = Math.round(duration * 100), R = frames(ref, n), H = hyp.length ? frames(hyp, n) : [];
+  const ov = H.map(h => R.map(r => { let c = 0; for (let i = 0; i < n; i++) c += h[i] & r[i]; return c; }));
+  const [map, correct] = bestMapping(ov, H.length, R.length);
+  let total = 0, miss = 0, fa = 0, both = 0;
+  for (let i = 0; i < n; i++) {
+    let nr = 0, nh = 0; R.forEach(r => nr += r[i]); H.forEach(h => nh += h[i]);
+    total += nr; miss += Math.max(nr - nh, 0); fa += Math.max(nh - nr, 0); both += Math.min(nr, nh);
+  }
+  const pct = v => 100 * v / Math.max(total, 1);
+  return {map, miss: pct(miss), fa: pct(fa), conf: pct(both - Math.max(correct, 0)), der: pct(miss + fa + both - Math.max(correct, 0))};
+}
+
+/* Overlap: the number of true speakers in each 10 ms frame of the clip (kept on the clip). */
+function trueCount(c) {
+  if (!c.count) {
+    const n = Math.round(c.duration * 100);
+    c.count = new Uint8Array(n);
+    frames(c.ref, n).forEach(r => r.forEach((v, i) => c.count[i] += v));
+  }
+  return c.count;
+}
+/* Runs [start s, end s, level] of the frames with 2 (level 2) or 3 or more (level 3) true speakers. */
+function overlapRuns(c) {
+  const cnt = trueCount(c), level = i => i < cnt.length ? Math.min(cnt[i], 3) : -1, out = [];
+  for (let i = 1, s = 0; i <= cnt.length; i++) {
+    if (level(i) === level(i - 1)) continue;
+    if (level(i - 1) >= 2) out.push([s / 100, i / 100, level(i - 1)]);
+    s = i;
+  }
+  return out;
+}
+/* Overlap level of a text line: 3 with at least 0.5 s of 3 or more true speakers, 2 with at least
+   1 s of 2 or more, else 0. */
+function lineOverlap(a, b) {
+  const cnt = trueCount(clip);
+  let two = 0, three = 0;
+  for (let i = Math.round(a * 100); i < Math.min(cnt.length, Math.round(b * 100)); i++) { two += cnt[i] >= 2; three += cnt[i] >= 3; }
+  return three >= 50 ? 3 : two >= 100 ? 2 : 0;
+}
+
+/* Word error rate of the text in time order, without speakers. */
+const words = lines => lines.map(t => t[3] || '').join(' ').toLowerCase().replace(/-/g, ' ').replace(/[^a-z0-9' ]/g, '').split(/\s+/).filter(Boolean);
+function wer(ref, hyp) {
+  let prev = Array.from({length: hyp.length + 1}, (_, j) => j);
+  ref.forEach((r, i) => {
+    const cur = [i + 1];
+    hyp.forEach((h, j) => cur.push(Math.min(prev[j + 1] + 1, cur[j] + 1, prev[j] + (r === h ? 0 : 1))));
+    prev = cur;
+  });
+  return 100 * prev[hyp.length] / Math.max(ref.length, 1);
+}
+
+/* Live mode: what the page showed at stream time `upto`, from the stream.py events with t <= upto.
+   runs: the final speaker frames [start, end, speaker], with the corrections.
+   firstRuns: the same frames with the speakers as first shown. */
+function applyTurn(turns, e) {
+  turns.set(e.id, {...(turns.get(e.id) || {}), ...e, final: e.event === 'turn'});
+}
+function applyRelabel(turns, e) {
+  e.turns.forEach(([id, s]) => { const t = turns.get(id); if (t) turns.set(id, {...t, speaker: s, corrected: true}); });
+}
+function liveView(events, upto) {
+  const v = {runs: [], firstRuns: [], turns: new Map(), tick: null, done: null};
+  for (const e of events) {
+    if (e.t > upto) break;
+    if (e.event === 'history') v.runs = e.runs.slice();
+    else if (e.event === 'segments') { v.runs.push(...e.runs); v.firstRuns.push(...e.runs); }
+    else if (e.event === 'partial' || e.event === 'turn') applyTurn(v.turns, e);
+    else if (e.event === 'relabel') applyRelabel(v.turns, e);
+    else if (e.event === 'tick') v.tick = e;
+    else if (e.event === 'done') v.done = e;
+  }
+  v.turns = [...v.turns.values()].filter(t => t.final || !v.done).sort((a, b) => a.start - b.start);
+  return v;
+}
+/* Stream time to show: all events while the stream runs; after it, the audio position while
+   the audio plays again (or is paused in the middle), else the end. */
+function liveCursor() {
+  const a = $('audio');
+  return state.status !== 'running' && a.currentTime > 0 && !a.ended ? a.currentTime : Infinity;
+}
+
+/* The run of the selected clip and mode, as lanes for the timeline and lines for the text list.
+   A line is [start, end, speaker, text, partial, corrected]. */
+function currentView() {
+  const st = state && clip && state.clip === clip.id && state.mode === mode ? state : null;
+  if (!st || st.mode !== 'live') return {st, lanes: st ? st.turns : [], lines: st ? st.turns : [], live: null, now: null};
+  const cursor = liveCursor(), v = liveView(st.events, cursor), a = $('audio');
+  const now = st.status === 'running' ? (a.paused ? st.audio_time : a.currentTime) : isFinite(cursor) ? cursor : null;
+  return {st, lanes: v.runs, lines: v.turns.map(t => [t.start, t.end, t.speaker, t.text, !t.final, t.corrected]), live: v, now};
+}
+
+/* Colour of an output speaker: the colour of the true speaker it maps to. */
+const outColor = s => s in mapping ? COLORS[mapping[s]] : COLORS[4 + (s % 2)];
+const outName = s => `Speaker ${s + 1}`;
+const timelineLeft = W => W < 520 ? 74 : 96;
+
+/* The not-final part of the board lanes in live mode: from the final frames to the audio received. */
+function delayShade(x, y, h) {
+  const tick = view.live && !view.live.done ? view.live.tick : null;
+  if (!tick) return '';
+  const a = x(tick.final), b = x(Math.min(tick.audio, clip.duration));
+  return `<rect x="${a}" y="${y}" width="${Math.max(0, b - a)}" height="${h}" fill="var(--dusk)" opacity=".35"><title>Not final yet: the delay of the stream</title></rect>`;
+}
+/* The truth overlap lane: where 2, or 3 and more, people speak at the same time. */
+const OVERLAP = {2: ['var(--conf)', '2 people at once'], 3: ['var(--rose)', '3 or more people at once']};
+function overlapLane(x, y, h, ml, w) {
+  let s = `<text x="${ml - 8}" y="${y + h / 2 + 4}" text-anchor="end" style="fill:var(--mute)">Overlap</text><rect x="${ml}" y="${y + 2}" width="${w}" height="${h - 6}" rx="3" fill="var(--off)" opacity=".25"/>`;
+  overlapRuns(clip).forEach(([a, b, lv]) => s += `<rect x="${x(a)}" y="${y + 2}" width="${Math.max(1, x(b) - x(a))}" height="${h - 6}" fill="${OVERLAP[lv][0]}"><title>${OVERLAP[lv][1]}: ${fmt(a)}–${fmt(b)}</title></rect>`);
+  return s;
+}
+/* Light bands over the board lanes at the true overlap, to compare with the board speakers there. */
+function overlapBands(x, y, h) {
+  return overlapRuns(clip).map(([a, b, lv]) => `<rect x="${x(a)}" y="${y}" width="${Math.max(1, x(b) - x(a))}" height="${h}" fill="#fff" opacity="${lv === 3 ? .16 : .09}" pointer-events="none"/>`).join('');
+}
+function drawTimeline() {
+  const box = $('timeline'), W = box.clientWidth, H = box.clientHeight;
+  if (!clip || !W) return;
+  const ml = timelineLeft(W), mr = 10, w = W - ml - mr, x = t => ml + w * t / clip.duration;
+  const out = view ? view.lanes : [];
+  const speakers = [...new Set(out.map(t => t[2]))].sort((a, b) => a - b);   // a live correction can remove a speaker
+  const lanes = clip.ref_names.length + 0.7 + Math.max(speakers.length, 1), gap = 18, lh = (H - 40 - gap) / lanes;
+  let s = `<text x="${ml + 6}" y="12" style="fill:var(--mute)">Truth (AMI labels)</text>`;
+  const lane = (label, turns, color, y) => {
+    s += `<text x="${ml - 8}" y="${y + lh / 2 + 4}" text-anchor="end">${esc(label)}</text><rect x="${ml}" y="${y + 2}" width="${w}" height="${lh - 6}" rx="3" fill="var(--off)" opacity=".45"/>`;
+    turns.forEach(([a, b]) => s += `<rect x="${x(a)}" y="${y + 2}" width="${Math.max(1, x(b) - x(a))}" height="${lh - 6}" rx="2" fill="${color}"><title>${esc(label)}: ${fmt(a)}–${fmt(b)}</title></rect>`);
+  };
+  clip.ref_names.forEach((name, r) => lane(`Person ${r + 1}`, clip.ref.filter(t => t[2] === r), COLORS[r], 18 + r * lh));
+  const yo = 18 + clip.ref_names.length * lh, y0 = yo + 0.7 * lh + gap, hb = Math.max(speakers.length, 1) * lh;
+  s += overlapLane(x, yo, 0.7 * lh, ml, w);
+  s += `<text x="${ml + 6}" y="${y0 - 4}" style="fill:var(--mute)">Board output</text>`;
+  speakers.forEach((k, i) => lane(outName(k), out.filter(t => t[2] === k), outColor(k), y0 + i * lh));
+  s += overlapBands(x, y0, hb) + delayShade(x, y0, hb);
+  for (let t = 0; t <= clip.duration; t += W < 520 ? 20 : 10) s += `<text x="${x(t)}" y="${H - 4}" text-anchor="${t === 0 ? 'start' : t + 1e-9 >= clip.duration ? 'end' : 'middle'}" style="fill:var(--mute)">${t} s</text>`;
+  s += `<line id="head" x1="${x(0)}" x2="${x(0)}" y1="16" y2="${H - 20}" stroke="var(--ink)" stroke-width="2"/>`;
+  box.innerHTML = `<svg>${s}</svg>`;
+  box.onclick = e => { const r = box.getBoundingClientRect(), t = (e.clientX - r.left - ml) / w * clip.duration; if (t >= 0 && t <= clip.duration) { $('audio').currentTime = t; $('audio').play(); } };
+  movePlayhead();
+}
+function movePlayhead() {
+  const head = document.getElementById('head'), box = $('timeline');
+  if (!head || !clip) return;
+  const ml = timelineLeft(box.clientWidth), w = box.clientWidth - ml - 10, t = $('audio').currentTime || 0, xx = ml + w * t / clip.duration;
+  head.setAttribute('x1', xx); head.setAttribute('x2', xx);
+  document.querySelectorAll('.turn').forEach(el => el.classList.toggle('on', t >= +el.dataset.a && t < +el.dataset.b));
+}
+
+/* The overlap tag of a text line, from the true speakers in its time. */
+function overlapTag(a, b) {
+  const lv = lineOverlap(a, b);
+  if (!lv) return '';
+  return `<i class="ov${lv === 3 ? ' three' : ''}" title="Other people speak at the same time. Moonshine hears one mixed signal: the words can mix the voices or miss one.">${lv === 3 ? '3+ at once' : '2 at once'}</i>`;
+}
+/* One text line: start time, speaker with its colour, words. A click plays the audio from the start. */
+function textLine(a, b, color, name, text, partial = false, corrected = false) {
+  const fix = corrected ? '<i class="fix" title="A later clustering changed the speaker of this turn">↺</i>' : '';
+  const words = partial ? `${esc(text)} …` : esc(text || '(no words)');
+  return `<div class="turn${partial ? ' partial' : ''}" data-a="${a}" data-b="${b}"><time>${fmt(a)}</time><span class="who"><i style="background:${color}"></i>${name}${fix}</span><span class="txt">${overlapTag(a, b)}${words}</span></div>`;
+}
+/* Sets the list only when it changed, so that a list keeps its scroll position. Returns true on a change. */
+function setList(box, html) {
+  if (box.dataset.html === html) return false;
+  box.dataset.html = html;
+  box.innerHTML = html;
+  box.querySelectorAll('.turn').forEach(el => el.onclick = () => { $('audio').currentTime = +el.dataset.a; $('audio').play(); });
+  return true;
+}
+const following = () => view.live && view.now != null;   // live or replay: keep the newest line in view
+function drawTruth() {
+  const lines = (clip.ref_text || []).filter(t => view.now == null || t[0] <= view.now);
+  if (setList($('truth'), lines.map(([a, b, r, text]) => textLine(a, b, COLORS[r], `Person ${r + 1}`, text)).join('')) && following()) $('truth').scrollTop = $('truth').scrollHeight;
+}
+function emptyNote() {
+  if (view.st && view.st.status === 'running') return view.live ? 'The speakers and the text appear 3 to 5 s after the speech.' : 'The board finds the speakers first. The text follows.';
+  return 'Press "Run on the board". The turns and the text appear here while the board works.';
+}
+function drawTurns() {
+  const html = view.lines.length ? view.lines.map(([a, b, s, text, partial, corrected]) => textLine(a, b, outColor(s), outName(s), text, partial, corrected)).join('') : `<p class="note">${emptyNote()}</p>`;
+  if (setList($('turns'), html) && following()) $('turns').scrollTop = $('turns').scrollHeight;
+}
+
+function stageDetail(m, st) {
+  if (st && st.mode === 'live') {
+    const tick = view.live && view.live.tick;
+    return {streaming: tick && `${tick.audio.toFixed(0)} of ${clip.duration.toFixed(0)} s audio`};
+  }
+  return {segmentation: m.segmentation && `${m.segmentation.inputs} chunks, ${(m.segmentation.ms / 1000).toFixed(1)} s`, embedding: m.embedding && `${m.embedding.inputs} inputs, ${(m.embedding.ms / 1000).toFixed(1)} s`, clustering: st && st.num_speakers && `${st.num_speakers} speakers`, transcription: st && st.turns.length && `${st.turns.length} turns`};
+}
+function drawStages() {
+  const st = view.st, stages = STAGES[mode], order = stages.map(s => s[0]);
+  const cur = st ? (st.status === 'done' ? order.length : order.indexOf(st.stage)) : -1;
+  const detail = stageDetail(st ? st.models || {} : {}, st);
+  $('stages').innerHTML = stages.map(([k, label, hw], i) => `<span class="stage ${i < cur ? 'done' : i === cur && st.status === 'running' ? 'on' : ''}">${label} · ${hw}${detail[k] ? `<i>${detail[k]}</i>` : ''}</span>`).join('') + `<span id="clock">${st ? `${st.elapsed.toFixed(0)} s${st.status === 'running' ? ' …' : ''}` : ''}</span>`;
+}
+
+const figure = ([v, l]) => `<div><span class="big">${v}</span><small>${l}</small></div>`;
+function timeBars(rows) {
+  const scale = Math.max(...rows.map(r => r[1].reduce((sum, p) => sum + p[0], 0)));
+  return rows.map(([label, parts, v]) => `<div class="row"><span>${label}</span><div class="track">${parts.map(([d, c, t]) => `<span style="width:${100 * d / scale}%;background:${c}" title="${esc(t)}"></span>`).join('')}</div><span class="v">${v}</span></div>`).join('');
+}
+function derFigure(turns, label) {
+  const sc = score(clip.ref, turns.map(t => t.slice(0, 3)), clip.duration);
+  return [`${sc.der.toFixed(1)}%`, `${label}: miss ${sc.miss.toFixed(1)}, false alarm ${sc.fa.toFixed(1)}, confusion ${sc.conf.toFixed(1)}`];
+}
+const werFigure = lines => clip.ref_text ? [[`${wer(words(clip.ref_text), words(lines)).toFixed(1)}%`, 'WER of the Moonshine text']] : [];
+const speakersFigure = lanes => [`${new Set(lanes.map(t => t[2])).size} / ${clip.ref_names.length}`, 'speakers found / true'];
+/* Overlap figures: the true overlap time, and the part of it where the board shows 2 speakers.
+   The board shows at most 2 at once (the segmentation model has no class for 3). */
+function overlapFigures(lanes) {
+  const cnt = trueCount(clip), H = lanes.length ? frames(lanes.map(t => t.slice(0, 3)), cnt.length) : [];
+  let two = 0, three = 0, shown = 0;
+  for (let i = 0; i < cnt.length; i++) {
+    if (cnt[i] < 2) continue;
+    let nh = 0; H.forEach(h => nh += h[i]);
+    two++; three += cnt[i] >= 3; shown += nh >= 2;
+  }
+  if (!two) return [];
+  const out = [[`${(two / 100).toFixed(1)} s`, `2 or more people at once, ${(three / 100).toFixed(1)} s of it 3 or more`]];
+  if (lanes.length) out.push([`${(100 * shown / two).toFixed(0)}%`, 'of the overlap with 2 board speakers (the board shows at most 2)']);
+  return out;
+}
+
+function drawClipFigures(st) {
+  $('figs').innerHTML = [derFigure(st.turns, 'DER'), speakersFigure(st.turns), ...werFigure(st.turns), ...overlapFigures(st.turns), [st.totals.rtf ? `${st.totals.rtf.toFixed(2)}×` : '–', 'real-time factor, diarization + text']].map(figure).join('');
+  const m = st.models, seg = (m.segmentation?.ms || 0) / 1000, emb = (m.embedding?.ms || 0) / 1000, dia = st.totals.diarization || seg + emb, asr = st.totals.transcription || 0;
+  $('times').innerHTML = timeBars([
+    ['Audio', [[clip.duration, 'var(--off)', 'audio']], `${clip.duration.toFixed(0)} s`],
+    ['Diarization', [[seg, segColor(), `${SEG.name}: ${seg.toFixed(1)} s`], [emb, 'var(--rose)', `RedimNet: ${emb.toFixed(1)} s`], [Math.max(dia - seg - emb, 0), 'var(--conf)', 'model loads, clustering']], `${dia.toFixed(1)} s`],
+    ['Moonshine', [[asr, 'var(--rose)', `Moonshine: ${asr.toFixed(1)} s`]], `${asr.toFixed(1)} s`]]);
+}
+function drawLiveFigures(v) {
+  if (!v.done) {
+    const tick = v.tick;
+    $('figs').innerHTML = [speakersFigure(v.runs), [tick ? `${(tick.audio - tick.final).toFixed(1)} s` : '–', 'delay of the speaker labels now'], [tick ? `${tick.late.toFixed(1)} s` : '–', 'board late for the next audio block now']].map(figure).join('');
+    $('times').innerHTML = '';
+    return;
+  }
+  const d = v.done, t = d.times, seg = t['segmentation wait'], emb = t.RedimNet, clu = t.clustering, asr = t.Moonshine;
+  $('figs').innerHTML = [derFigure(v.firstRuns, 'DER as first shown'), derFigure(v.runs, 'DER after corrections'), speakersFigure(v.runs), ...werFigure(view.lines), ...overlapFigures(v.runs), [`${d.lag_max.toFixed(1)} s`, 'board late for the next audio block, at most']].map(figure).join('');
+  $('times').innerHTML = timeBars([
+    ['Audio', [[d.audio, 'var(--off)', 'audio']], `${d.audio.toFixed(0)} s`],
+    ['Stream', [[d.wall, 'var(--off)', 'from the first audio to the last text']], `${d.wall.toFixed(1)} s`],
+    ['Diarization', [[seg, segColor(), `wait for ${SEG.name}: ${seg.toFixed(1)} s`], [emb, 'var(--rose)', `RedimNet: ${emb.toFixed(1)} s`], [clu, 'var(--conf)', `clustering: ${clu.toFixed(1)} s`]], `${(seg + emb + clu).toFixed(1)} s`],
+    ['Moonshine', [[asr, 'var(--rose)', `Moonshine: ${asr.toFixed(1)} s`]], `${asr.toFixed(1)} s`]]);
+}
+function drawFigures() {
+  const st = view.st;
+  if (st && st.mode === 'live') return drawLiveFigures(view.live);
+  if (st && st.status === 'done') return drawClipFigures(st);
+  $('figs').innerHTML = [[clip.ref_names.length, 'true speakers in this excerpt'], ...overlapFigures([])].map(figure).join('');
+  $('times').innerHTML = '';
+}
+
+function render() {
+  view = currentView();
+  mapping = view.lanes.length ? score(clip.ref, view.lanes.map(t => t.slice(0, 3)), clip.duration).map : {};
+  drawStages(); drawTimeline(); drawTruth(); drawTurns(); drawFigures();
+  $('legend').innerHTML = clip.ref_names.map((n, i) => `<span><i style="background:${COLORS[i]}"></i>Person ${i + 1} (${esc(n)})</span>`).join('') +
+    [2, 3].map(lv => `<span><i style="background:${OVERLAP[lv][0]}"></i>${OVERLAP[lv][1]}</span>`).join('') + '<span>Board speakers take the colour of the person they match best.</span>';
+  const running = state && state.status === 'running';
+  $('run').disabled = running; $('again').hidden = !(view.st && view.st.status === 'done');
+}
+
+function selectClip() {
+  mode = pressed('mode').dataset.mode;
+  const mic = pressed('mic').dataset.mic;
+  const next = clips.find(c => c.excerpt === $('excerpt').value && c.mic === mic);
+  if (next !== clip) { clip = next; $('audio').src = `/audio/${encodeURIComponent(clip.id)}`; }
+  if (state && (state.clip !== clip.id || state.mode !== mode) && state.status !== 'running') state = null;
+  render();
+}
+function pressButton(group, value) {
+  document.querySelectorAll(`#${group} button`).forEach(o => o.setAttribute('aria-pressed', o.dataset[group] === value));
+}
+/* Show the clip and the mode of a run that is active on the board. */
+function showRun(st) {
+  const c = clips.find(x => x.id === st.clip);
+  if (!c) return;
+  $('excerpt').value = c.excerpt; pressButton('mic', c.mic); pressButton('mode', st.mode);
+  selectClip();
+}
+
+async function run(force) {
+  $('msg').textContent = '';
+  const res = await fetch('/api/run', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({clip: clip.id, speakers: $('speakers').value || null, mode, force})});
+  const st = await res.json();
+  if (st.busy) { $('msg').textContent = `The board is busy with another run (${st.mode} mode, ${st.clip}). Wait until it ends.`; return; }
+  state = st; render();
+  if (st.status === 'running') startPolling();
+}
+
+/* The run state from the server. A live run sends only the events that the page does not have. */
+async function fetchStatus() {
+  const have = state && state.mode === 'live' && state.status === 'running' ? state.events.length : 0;
+  let st = await (await fetch(`/api/status?since=${have}`)).json();
+  if (st.since && st.started !== state.started) st = await (await fetch('/api/status?since=0')).json();
+  if (st.mode === 'live' && st.since) st.events = state.events.concat(st.events);
+  return st;
+}
+/* Live mode: play the audio from the position that the board has, so that both go in step. */
+function syncAudio() {
+  if (state.mode !== 'live' || state.status !== 'running' || state.audio_time == null || synced === state.started || view.st !== state) return;
+  synced = state.started;
+  const a = $('audio');
+  a.currentTime = Math.min(state.audio_time, clip.duration);
+  a.play().catch(() => $('msg').textContent = 'Press play to hear the audio in step with the stream.');
+}
+function startPolling() {
+  clearInterval(poll);
+  poll = setInterval(async () => {
+    try {
+      state = await fetchStatus();
+      if (state.status !== 'running') { clearInterval(poll); if (state.status === 'error') $('msg').textContent = `${state.error}. Last output: ${(state.log || []).slice(-3).join(' | ')}`; }
+      render(); syncAudio();
+    } catch (e) { $('msg').textContent = 'No answer from the board.'; }
+  }, 700);
+}
+
+/* While the audio of a finished live run plays, show the stream as it was at that time. */
+let lastReplay = 0;
+function replayFrame(now) {
+  if (!$('audio').paused) movePlayhead();
+  if (view && view.live && state.status !== 'running' && !$('audio').paused && now - lastReplay > 250) { lastReplay = now; render(); }
+  requestAnimationFrame(replayFrame);
+}
+
+async function start() {
+  showSegModel(await (await fetch('/api/info')).json());
+  clips = await (await fetch('/api/clips')).json();
+  [...new Set(clips.map(c => c.excerpt))].forEach(x => $('excerpt').add(new Option(x, x)));
+  $('excerpt').onchange = selectClip;
+  ['mic', 'mode'].forEach(group => document.querySelectorAll(`#${group} button`).forEach(b => b.onclick = () => { pressButton(group, b.dataset[group]); selectClip(); }));
+  $('run').onclick = () => run(false);
+  $('again').onclick = () => run(true);
+  $('audio').addEventListener('timeupdate', movePlayhead);
+  ['seeked', 'ended', 'pause'].forEach(e => $('audio').addEventListener(e, () => view && view.live && render()));
+  requestAnimationFrame(replayFrame);
+  new ResizeObserver(drawTimeline).observe($('timeline'));
+  const st = await (await fetch('/api/status?since=0')).json();
+  selectClip();
+  if (st.status === 'running') { state = st; showRun(st); startPolling(); }
+}
+start();
+}
+</script>
+</body>
+</html>
