@@ -1,4 +1,4 @@
-"""Shared ADB board allocation for the TorqExamplesTest suite."""
+"""Reuse Torq board allocations, with a local ADB pool for standalone runs."""
 
 from __future__ import annotations
 
@@ -8,11 +8,64 @@ import os
 from pathlib import Path
 import subprocess
 import time
-from typing import Iterator
+from typing import TYPE_CHECKING, Iterator
+
+if TYPE_CHECKING:
+    from torq.lab.boards import BoardsControl
 
 
 class BoardControlError(RuntimeError):
     """Raised when the shared ADB board pool cannot be used."""
+
+
+def resolve_board_control_file(explicit: str | Path | None = None) -> Path:
+    if explicit is not None:
+        path = Path(explicit).expanduser().resolve()
+        if not path.is_file():
+            raise BoardControlError(f"Torq bench control file not found: {path}")
+        return path
+    configured = os.getenv("TORQ_BOARDS_CONTROL", "").strip()
+    if configured:
+        path = Path(configured).expanduser().resolve()
+    else:
+        default = Path.home() / ".config" / "torq-control.json"
+        path = default if default.exists() else Path(__file__).with_name("board_control.json")
+    if path.exists() and not path.is_file():
+        raise BoardControlError(f"Board control path is not a file: {path}")
+    return path
+
+
+def create_board_control(
+    control_file: str | Path, *, address: str | None = None,
+) -> AdbBoardControl | BoardsControl:
+    path = Path(control_file)
+    if not path.exists():
+        return AdbBoardControl(path)
+    try:
+        with path.open(encoding="utf-8") as file_obj:
+            AdbBoardControl._lock(file_obj)
+            data = json.load(file_obj)
+    except (OSError, ValueError) as exc:
+        raise BoardControlError(f"Could not read board control file {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise BoardControlError(f"Invalid board control file {path}: expected an object")
+    boards, locks = data.get("board_ips"), data.get("board_locks")
+    if (
+        not isinstance(boards, list) or not boards
+        or not all(isinstance(board, str) and board.strip() for board in boards)
+        or len(set(boards)) != len(boards)
+        or not isinstance(locks, list) or len(boards) != len(locks)
+        or not all(isinstance(locked, bool) for locked in locks)
+    ):
+        raise BoardControlError(f"Invalid board allocation in {path}: check board_ips/board_locks")
+    if address is not None and address not in boards:
+        raise BoardControlError(f"Requested board {address} is not in the board pool")
+    backend = data.get("backend", "adb")
+    if not isinstance(backend, str) or not backend.strip():
+        raise BoardControlError(f"Invalid board backend in {path}")
+    from torq.lab.boards import create_boards_control
+
+    return create_boards_control(str(path), backend=backend)
 
 
 class AdbBoardControl:

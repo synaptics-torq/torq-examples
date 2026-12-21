@@ -2,28 +2,22 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 from typing import TextIO
 
 import pytest
 
-from torq.lab.pipeline.remote import ADBCommandRunner, RemoteCommandError
-
-
 SUITE_DIR = Path(__file__).resolve().parent
 WORKSPACE_ROOT = SUITE_DIR.parent
 if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
 
-from TorqExamplesTest.generate_test_summary import generate_summary
-from TorqExamplesTest.report_export import generate_json_report
-from TorqExamplesTest.dut_power_cycle import (
-    ADB_CHECK_TIMEOUT_SECONDS,
-    ADB_SERIAL,
+from tests_host.generate_test_summary import generate_summary
+from tests_host.report_export import generate_json_report
+from tests_host.dut_power_cycle import (
     DutPowerCycleError,
-    adb_device_is_online,
+    dut_power_cycle_enabled,
     power_cycle_dut,
 )
 
@@ -39,52 +33,18 @@ _STATE_ATTRIBUTE = "_torq_examples_plugin_state"
 
 @pytest.fixture(scope="session")
 def dut_ready() -> None:
-    """Verify the DUT, power-cycling it on the host unless already prepared."""
-    configured_serial = os.environ.get("TORQ_DUT_SERIAL", "").strip()
-    if configured_serial and configured_serial != ADB_SERIAL:
-        pytest.fail(
-            f"Netbooter is configured for {ADB_SERIAL}, but "
-            f"TORQ_DUT_SERIAL is {configured_serial}"
-        )
-    os.environ["TORQ_DUT_SERIAL"] = ADB_SERIAL
-
-    host_prepared = (
-        os.environ.get("TORQ_DUT_POWER_CYCLE_HOST_PREPARED", "").strip() == "1"
-    )
-    in_test_container = (
-        os.environ.get("TORQ_HOST_SETUP_IN_CONTAINER", "").strip() == "1"
-    )
-    if in_test_container and not host_prepared:
-        pytest.fail(
-            "Containerized tests require the workflow to power-cycle the DUT "
-            "on the host first."
-        )
-    if host_prepared:
-        try:
-            result = ADBCommandRunner.list_devices(
-                timeout=ADB_CHECK_TIMEOUT_SECONDS,
-            )
-        except RemoteCommandError as exc:
-            pytest.fail(
-                "The host-prepared DUT could not be queried from the test "
-                f"container: {exc.output}"
-            )
-        if result.returncode != 0:
-            pytest.fail(
-                "ADB device query failed in the test container "
-                f"(exit {result.returncode}): {result.stderr}"
-            )
-        if not adb_device_is_online(result.stdout):
-            pytest.fail(
-                f"Host preflight completed, but ADB device {ADB_SERIAL} is "
-                f"not online in the test container:\n{result.stdout}"
-            )
+    """Optionally power-cycle the configured DUT before setup or deployment."""
+    try:
+        enabled = dut_power_cycle_enabled()
+    except DutPowerCycleError as exc:
+        pytest.fail(str(exc))
+    if not enabled:
+        print("[dut_ready] Power cycle disabled; using the configured board environment.")
         return
-
     try:
         power_cycle_dut()
     except DutPowerCycleError as exc:
-        pytest.fail(f"Host-side DUT power cycle failed: {exc}")
+        pytest.fail(f"DUT power-cycle preflight failed: {exc}")
 
 
 class TeeStream:
@@ -147,6 +107,12 @@ class TorqExamplesPluginState:
 def pytest_addoption(parser: pytest.Parser) -> None:
     """Expose report locations while keeping bare pytest fully functional."""
     group = parser.getgroup("torq-examples", "Torq Examples report generation")
+    group.addoption(
+        "--torq-bench-control-file",
+        type=Path,
+        default=None,
+        help="Reuse an existing Torq board allocation (same control file as compiler tests)",
+    )
     group.addoption(
         "--torq-profile-dir",
         type=Path,
@@ -276,31 +242,6 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         )
     except Exception as exc:
         print(f"Failed to generate JSON report: {exc}", file=sys.stderr)
-
-
-_STAGE_ORDER = {
-    "test_host_setup_environment": 0,
-    "test_demo_setup_on_host": 1,
-    "test_dut_deploy": 2,
-    "test_dut_infer": 3,
-    "test_dut_profile": 4,
-}
-
-
-def pytest_collection_modifyitems(config, items):
-    """Force pipeline ordering regardless of invocation style.
-
-    Passing the suite directory collects files alphabetically
-    (test_dut_deploy.py before test_host_conversion.py), which would
-    deploy to the DUT before the host-side model preparation exists.
-    The shared dut_ready fixture verifies the DUT before host preparation,
-    which must always precede DUT deploy/infer/profile.
-    """
-    def sort_key(item):
-        base = item.name.split("[", 1)[0]
-        return (_STAGE_ORDER.get(base, 99), item.name)
-
-    items.sort(key=sort_key)
 
 
 @pytest.hookimpl(trylast=True)

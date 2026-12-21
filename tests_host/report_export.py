@@ -36,9 +36,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from TorqExamplesTest.generate_test_summary import (
+from tests_host.generate_test_summary import (
     _build_infer_index,
     _case_id,
+    _example_stages_from_property,
     _infer_status_for,
     _profile_status,
     load_infer_json,
@@ -48,6 +49,7 @@ from TorqExamplesTest.generate_test_summary import (
     load_run_metrics,
     load_runtime_version,
     merge_profile_records,
+    parse_junit,
 )
 
 # Worst-status ordering for aggregating per-model-file statuses up to a demo.
@@ -102,12 +104,11 @@ def _repo_id_from_path(model_path: str) -> str:
 
 
 def _junit_inference_status(junit_path: Path, case_name: str) -> str:
-    """pass/fail/skipped/not_run for the inference case matching case_name
-    (new test_dut_infer[...] or legacy test_run_demo[...]).
+    """Resolve inference from example stage properties or older stage cases.
 
-    New-flow JUnit cases are demo-level (test_dut_infer[gemma3]) while
-    profile case names are demo:repo[:file], so both the full normalized
-    key and the bare demo name are accepted as matches."""
+    An example's overall result is not its inference result: profiling or
+    another model can fail independently.
+    """
     key = _version_key(case_name)
     demo = case_name.split(":", 1)[0]
     try:
@@ -116,6 +117,12 @@ def _junit_inference_status(junit_path: Path, case_name: str) -> str:
         return "not_run"
     for tc in root.findall(".//testcase"):
         name = tc.get("name") or ""
+        if name.startswith("test_example[") and _case_id(name) == demo:
+            for stage in _example_stages_from_property(tc):
+                if stage["phase"] == "infer" and stage["case_id"] == key:
+                    return {"PASS": "pass", "FAIL": "fail", "SKIP": "skipped",
+                            "NOT RUN": "not_run"}[stage["status"]]
+            return "not_run"
         if not name.startswith(("test_run_demo[", "test_dut_infer[")):
             continue
         if _case_id(name) not in (key, demo):
@@ -163,7 +170,7 @@ def generate_json_report(
             if parsed is not None:
                 metrics[key] = parsed
         model_path = str(record.get("model_path", ""))
-        if have_infer:
+        if have_infer and tuple(case_name.split(":")[:2]) in by_dr:
             inference_status = _infer_status_for(record, by_drv, by_dr)
         else:
             inference_status = _junit_inference_status(junit_path, case_name)
@@ -232,6 +239,20 @@ def generate_json_report(
             _STATUS_SEVERITY.get(status, 0) > _STATUS_SEVERITY.get(demos[demo], 0)
         ):
             demos[demo] = status
+    example_results = [
+        {
+            "demo": _case_id(name),
+            "status": {"PASS": "pass", "FAIL": "fail", "SKIP": "skipped"}[status],
+            "duration_seconds": duration,
+        }
+        for name, status, duration in parse_junit(junit_path)[0]
+        if name.startswith("test_example[")
+    ]
+    example_status_counts: dict[str, int] = {}
+    for result in example_results:
+        demo, status = str(result["demo"]), str(result["status"])
+        demos.setdefault(demo, "not_run")
+        example_status_counts[status] = example_status_counts.get(status, 0) + 1
     demo_status_counts: dict[str, int] = {}
     for status in demos.values():
         demo_status_counts[status] = demo_status_counts.get(status, 0) + 1
@@ -261,8 +282,10 @@ def generate_json_report(
         "dut_ko_sha256": metadata.get("dut_ko_sha256", ""),
         "dut_ko_source": metadata.get("dut_ko_source", ""),
         "target_serial": target_serial,
+        "examples": example_results,
         "summary": {
             "demos": len(demos),
+            "example_results": example_status_counts,
             "inference": demo_status_counts,
             "model_files": len(models),
             "inference_models": infer_file_counts,

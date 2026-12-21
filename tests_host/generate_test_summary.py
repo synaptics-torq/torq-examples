@@ -58,6 +58,24 @@ def _case_id(test_name: str) -> str:
     return test_name.rsplit("[", 1)[1][:-1]
 
 
+def _example_stages_from_property(testcase: ET.Element) -> list[dict[str, str]]:
+    for prop in testcase.findall("./properties/property"):
+        if prop.get("name") != "example_stages":
+            continue
+        parsed = json.loads(prop.get("value") or prop.text or "")
+        if not isinstance(parsed, list) or not all(
+            isinstance(stage, dict)
+            and all(isinstance(value, str) for value in stage.values())
+            and stage.get("phase") in {"host", "upload", "infer", "profile"}
+            and stage.get("status") in {"PASS", "FAIL", "SKIP", "NOT RUN"}
+            and stage.get("case_id")
+            for stage in parsed
+        ):
+            raise ValueError(f"Invalid example_stages for {testcase.get('name')}")
+        return parsed
+    return []
+
+
 def _model_versions_from_property(
     testcase: ET.Element,
 ) -> dict[str, dict[str, str]]:
@@ -586,6 +604,7 @@ def build_html(
         dict[tuple[str, str], list[tuple[str, str]]],
     ] | None = None,
     missing_model_cases: set[str] | None = None,
+    example_stages: dict[str, list[dict[str, str]]] | None = None,
 ) -> None:
     """Write run info and separate host, DUT inference, and profiling tables."""
     th_style = "border:1px solid #ccc;padding:8px 10px;text-align:left;background:#f2f2f2"
@@ -642,7 +661,9 @@ def build_html(
 
     host_rows: list[str] = []
     dut_rows: list[str] = []
+    example_rows: list[str] = []
     profile_tests: dict[str, tuple[str, str]] = {}
+    infer_stage_tests: dict[str, str] = {}
     for test_name, status, _duration in tests:
         color = {
             "PASS": "#28a745",
@@ -650,6 +671,41 @@ def build_html(
             "SKIP": "#6c757d",
         }[status]
         case_id = _case_id(test_name)
+        if test_name.startswith("test_example["):
+            example_rows.append(
+                f'<tr><td style="{td_style}">{html.escape(test_name)}</td>'
+                f'<td style="{td_style};color:{color};font-weight:bold">{status}</td>'
+                f'<td style="{td_style}">{_duration:.3f}</td></tr>'
+            )
+            for stage in (example_stages or {}).get(case_id, []):
+                model_case = stage["case_id"]
+                phase, stage_status = stage["phase"], stage["status"]
+                label = f"{test_name} / {model_case} / {phase}"
+                stage_cells = (
+                    f'<tr><td style="{td_style}">{html.escape(label)}</td>'
+                    f'<td style="{td_style};color:{_status_color(stage_status.lower())};'
+                    f'font-weight:bold">{html.escape(stage_status)}</td>'
+                )
+                if phase == "host":
+                    version = model_versions.get(model_case, {})
+                    host_rows.append(
+                        stage_cells
+                        + f'<td style="{td_style}">{html.escape(version.get("version", ""))}</td>'
+                        f'<td style="{td_style}">{html.escape(version.get("revision", ""))}</td></tr>'
+                    )
+                elif phase in {"upload", "infer"}:
+                    metrics = run_metrics.get(model_case, {}) if phase == "infer" else {}
+                    if metrics.get("note"):
+                        metrics = {"TTFT": metrics["note"]}
+                    dut_rows.append(stage_cells + "".join(
+                        f'<td style="{td_style}">{html.escape(metrics.get(key, ""))}</td>'
+                        for key in ("TTFT", "tok/s", "RTF", "FPS")
+                    ) + "</tr>")
+                    if phase == "infer":
+                        infer_stage_tests[model_case] = stage_status.lower().replace(" ", "_")
+                elif phase == "profile":
+                    profile_tests[model_case] = (test_name, stage_status)
+            continue
         version_record = model_versions.get(case_id, {})
         if not version_record and "[" in test_name:
             # per-demo case ids (test_dut_infer[gemma3]) have no repo segment;
@@ -702,8 +758,8 @@ def build_html(
     host_header = "".join(
         f'<th style="{th_style}">{html.escape(h)}</th>'
         for h in (
-            "TestCase Name",
-            "TestCase Result",
+            "Demo / Model / Stage" if example_rows else "TestCase Name",
+            "Stage Result" if example_rows else "TestCase Result",
             "VERSION",
             "Hugging Face commit (revision)",
         )
@@ -711,8 +767,8 @@ def build_html(
     dut_header = "".join(
         f'<th style="{th_style}">{html.escape(h)}</th>'
         for h in (
-            "TestCase Name",
-            "TestCase Result",
+            "Demo / Model / Stage" if example_rows else "TestCase Name",
+            "Stage Result" if example_rows else "TestCase Result",
             "TTFT",
             "Throughput (tok/s)",
             "RTF",
@@ -740,6 +796,8 @@ def build_html(
         prof_status = _profile_status(record)
         case_parts = str(record.get("case_name") or "").split(":")
         case_id = "_".join(case_parts[:2])
+        if tuple(case_parts[:2]) not in by_dr and case_id in infer_stage_tests:
+            infer_status = infer_stage_tests[case_id]
         if case_id not in profile_tests:
             case_id = str(record.get("demo_name") or case_parts[0])
         test_name = profile_tests.get(case_id, ("", ""))[0]
@@ -765,11 +823,12 @@ def build_html(
         _case_id(name): status.lower()
         for name, status, _duration in tests if name.startswith("test_dut_infer[")
     }
+    infer_tests.update(infer_stage_tests)
     for case_id, (test_name, status) in profile_tests.items():
         if case_id in represented_cases:
             continue
         infer_status = infer_tests.get(case_id, "not_run")
-        prof_status = status.lower()
+        prof_status = status.lower().replace(" ", "_")
         if case_id in (missing_model_cases or set()):
             infer_status = prof_status = "no_model"
         profile_rows.append(
@@ -810,12 +869,24 @@ def build_html(
         f"this is not a runtime test failure.</p>"
     )
 
+    example_table = ""
+    if example_rows:
+        example_header = "".join(
+            f'<th style="{th_style}">{label}</th>'
+            for label in ("TestCase Name", "TestCase Result", "Duration (s)")
+        )
+        example_table = (
+            "<h3>Demo Test Results</h3>"
+            f'<table id="example-results" {table_style}><tbody><tr>{example_header}</tr>'
+            f'{"".join(example_rows)}</tbody></table>'
+        )
     html_text = (
         "<!DOCTYPE html>\n"
         "<html><head><meta charset='utf-8'><title>Test + Profiling Summary</title></head>"
         '<body style="font-family:Arial,sans-serif;margin:24px">'
         "<h2>Test + Profiling Summary</h2>"
         f'<table {table_style}><tbody>{info_rows}</tbody></table>'
+        f"{example_table}"
         "<h3>Host Setup Results</h3>"
         f'<table id="host-setup-results" {table_style}><tbody><tr>{host_header}</tr>{"".join(host_rows)}</tbody></table>'
         "<h3>DUT Deployment &amp; Inference Results</h3>"
@@ -846,8 +917,17 @@ def generate_summary(junit_path: Path, profile_dir: Path, out_path: Path) -> Non
     runtime_version = load_runtime_version(profile_dir)
     metric_gaps = load_run_metric_gaps(profile_dir)
     missing_model_cases: set[str] = set()
+    example_stages: dict[str, list[dict[str, str]]] = {}
     for testcase in ET.parse(junit_path).getroot().findall(".//testcase"):
         name = testcase.get("name") or ""
+        if name.startswith("test_example["):
+            stages = _example_stages_from_property(testcase)
+            example_stages[_case_id(name)] = stages
+            missing_model_cases.update(
+                stage["case_id"] for stage in stages
+                if stage["phase"] == "profile"
+                and "no profileable VMFB" in stage.get("error", "")
+            )
         failure = testcase.find("failure")
         if (
             name.startswith("test_dut_profile[")
@@ -858,6 +938,7 @@ def generate_summary(junit_path: Path, profile_dir: Path, out_path: Path) -> Non
     build_html(
         tests, profile_records, metadata, model_versions, run_metrics,
         runtime_version, metric_gaps, out_path, infer_index, missing_model_cases,
+        example_stages,
     )
 
 

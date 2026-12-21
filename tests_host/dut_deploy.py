@@ -4,7 +4,7 @@ Deploys the host-prepared stack (step 1, host_converter.py) onto the DUT
 board and runs the per-demo inference matrix:
 
     deploy (once per run):
-      1. connectivity       adb reachability + DUT arch check
+      1. connectivity       remote reachability + DUT arch check
       2. prepare workspace  wipe DUT root, push examples source, rebuild venv
       3. push models        all selected demos' model dirs, host -> DUT
       4. ko swap            rmmod syna_npu -> push .ko -> insmod -> lsmod verify
@@ -23,9 +23,10 @@ Inference commands are ported 1:1 from the legacy DUT-driven builder
 remote globs to host-side resolution against the pushed model dirs.
 
 Board control:
-    Boards are acquired through the suite's shared ADB control-file lock,
-    never picked ad hoc. Control file defaults to
-    <this file's dir>/board_control.json; override with TORQ_BOARDS_CONTROL.
+    Reuse the compiler's Torq control file and public board-lock API when
+    available. Otherwise initialize the suite's local ADB pool. An explicit
+    control file takes precedence over TORQ_BOARDS_CONTROL, followed by
+    ~/.config/torq-control.json and the suite-local board_control.json.
 
 Environment variables:
     TORQ_DUT_SERIAL          pin this specific board through the pool lock
@@ -49,15 +50,35 @@ import sys
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 if __package__:
-    from .board_control import AdbBoardControl, BoardControlError
+    from .board_control import (
+        AdbBoardControl, BoardControlError, create_board_control, resolve_board_control_file,
+    )
     from .generate_test_summary import parse_run_metrics
 else:
-    from board_control import AdbBoardControl, BoardControlError
+    from board_control import (
+        AdbBoardControl, BoardControlError, create_board_control, resolve_board_control_file,
+    )
     from generate_test_summary import parse_run_metrics
 
-from torq.lab.pipeline.remote import ADBCommandRunner, RemoteCommandError
+if TYPE_CHECKING:
+    from torq.lab.pipeline.remote import RemoteCommandRunner
+
+try:
+    from torq.lab.pipeline.remote import RemoteCommandError, remote_command_runner_factory
+except ImportError as exc:
+    _TORQ_REMOTE_IMPORT_ERROR = exc
+
+    class RemoteCommandError(RuntimeError):
+        pass
+
+    def remote_command_runner_factory(*args, **kwargs):
+        raise RemoteCommandError(
+            "torq.lab.pipeline.remote is unavailable; install a compatible "
+            f"torq-compiler wheel: {_TORQ_REMOTE_IMPORT_ERROR}"
+        )
 
 # ---------------------------------------------------------------------------
 # Per-demo specification table.
@@ -80,10 +101,10 @@ DEMO_SPECS: dict[str, dict] = {
         "app_dir": "functiongemma",
         "model_dirs": ["Synaptics/functiongemma-270m-it-torq"],
         # same model structure as gemma3, but its infer.py is registered with
-        # with_instruct=False: no --instruct-model flag; --no-refresh skips
-        # the model freshness re-check on startup.
+        # with_instruct=False: no --instruct-model flag. Skip freshness checks
+        # and sibling batched-prefill auto-discovery for the test run.
         "builder": "llm_chat_plain",
-        "extra_flags": "--no-refresh",
+        "extra_flags": "--no-refresh --no-batch-prefill-model",
         "expect": "Agent:",
     },
     "LiquidAI-LFM2.5": {
@@ -271,8 +292,13 @@ def _profile_vmfb_files(directory: Path, maxdepth: int = 4) -> list[Path]:
 
 
 class DutDeployRunner:
-    def __init__(self, examples_root: Path, demos: list[str] | None = None):
+    def __init__(
+        self, examples_root: Path, demos: list[str] | None = None,
+        *, board_control_file: str | Path | None = None,
+    ):
         self.examples_root = Path(examples_root).resolve()
+        self.model_dirs: dict[str, Path] = {}
+        self.use_prepared_model_dirs = False
         self.demos = demos or sorted(DEMO_SPECS)
         unknown = [d for d in self.demos if d not in DEMO_SPECS]
         if unknown:
@@ -281,17 +307,23 @@ class DutDeployRunner:
         self.wheel = os.getenv("TORQ_DUT_RUNTIME_WHEEL", "").strip()
         self.ko = os.getenv("TORQ_DUT_KO", "").strip()
         self.log_dir = self.examples_root / "logs"
-        self.board_control_file = os.getenv(
-            "TORQ_BOARDS_CONTROL",
-            str(Path(__file__).resolve().parent / "board_control.json"),
-        )
-        self.board_control = AdbBoardControl(self.board_control_file)
+        self.board_control_file = str(resolve_board_control_file(board_control_file))
+        self.board_control = None
         self.serial = ""
+        self._board_user = ""
+        self._private_key: str | None = None
         self._board_context = None
         self._wav_cache: dict[str, Path] = {}
         self._registry_cache: dict | None = None
         self._runtime_version_cache: str | None = None
-        self._command_runner: ADBCommandRunner | None = None
+        self._command_runner: RemoteCommandRunner | None = None
+
+    def _local_model_dir(self, repo_id: str) -> Path:
+        if self.use_prepared_model_dirs:
+            if repo_id not in self.model_dirs:
+                raise DutDeployError(f"No prepared model directory for {repo_id}")
+            return self.model_dirs[repo_id]
+        return self.model_dirs.get(repo_id, self.examples_root / "models" / repo_id)
 
     # ------------------------------------------------- spec resolution
     def _registry(self) -> dict:
@@ -301,7 +333,7 @@ class DutDeployRunner:
         if self._registry_cache is not None:
             return self._registry_cache
         try:
-            from TorqExamplesTest import demo_registry
+            from tests_host import demo_registry
             self._registry_cache = demo_registry.demo_registry()
         except Exception:
             self._registry_cache = {}
@@ -322,12 +354,20 @@ class DutDeployRunner:
                     spec["model_dirs"] = repos
         return spec
 
-    # ------------------------------------------------------------------ adb
-    def _get_command_runner(self) -> ADBCommandRunner:
+    # ------------------------------------------------------- remote commands
+    def _get_command_runner(self) -> RemoteCommandRunner:
         if not self.serial:
-            raise DutDeployError("Acquire a DUT board before using ADB")
+            raise DutDeployError("Acquire a DUT board before using remote commands")
         if self._command_runner is None:
-            self._command_runner = ADBCommandRunner(target_device=self.serial)
+            address = (
+                f"{self._board_user}@{self.serial}" if self._board_user else self.serial
+            )
+            if self._private_key is None:
+                self._command_runner = remote_command_runner_factory(address)
+            else:
+                self._command_runner = remote_command_runner_factory(
+                    address, ssh_private_key=self._private_key,
+                )
         return self._command_runner
 
     def _shell(self, script: str, check: bool = True, timeout: int = 3600) -> PhaseResult:
@@ -351,6 +391,78 @@ class DutDeployRunner:
         result = PhaseResult("push", proc.returncode, proc.stdout, proc.stderr)
         result.commands = [shlex.join(proc.args)]
         return result
+
+    def _board_setup_control(self):
+        if self.board_control is not None and not isinstance(self.board_control, AdbBoardControl):
+            return self.board_control
+        from torq.lab.boards import LocalAdbBoardsControl
+
+        return LocalAdbBoardsControl(self.board_control_file)
+
+    def _run_board_setup_phase(
+        self,
+        phase: str,
+        info: str,
+        *,
+        upload_phase: str | None = None,
+        **setup_options,
+    ) -> PhaseResult:
+        command_results: list[subprocess.CompletedProcess[str]] = []
+        error = None
+        try:
+            self._board_setup_control().setup_board(
+                self.serial,
+                runner=self._get_command_runner(),
+                command_results=command_results,
+                **setup_options,
+            )
+        except (DutDeployError, RemoteCommandError, OSError, ValueError) as exc:
+            error = exc
+
+        commands = []
+        for result in command_results:
+            args = result.args
+            commands.append(shlex.join(args) if isinstance(args, (list, tuple)) else str(args))
+
+        stdout_parts = [result.stdout for result in command_results if result.stdout]
+        stderr_parts = [result.stderr for result in command_results if result.stderr]
+        stdout = info + "\n".join(stdout_parts)
+        stderr = "\n".join(stderr_parts)
+        failed = next(
+            (result for result in command_results if result.returncode),
+            None,
+        )
+        if failed is not None and not stderr.strip():
+            args = failed.args
+            command = shlex.join(args) if isinstance(args, (list, tuple)) else str(args)
+            stderr = f"remote command failed with exit code {failed.returncode}: {command}"
+        if error is not None and failed is None:
+            if isinstance(error, RemoteCommandError):
+                if error.cmd not in commands:
+                    commands.append(error.cmd)
+                detail = error.output
+            else:
+                detail = str(error)
+            if detail and detail not in stderr:
+                if stderr and not stderr.endswith("\n"):
+                    stderr += "\n"
+                stderr += detail
+
+        returncode = failed.returncode if failed is not None else int(error is not None)
+        result_phase = phase
+        if failed is not None and upload_phase is not None:
+            args = failed.args
+            if isinstance(args, (list, tuple)) and (
+                "push" in args or (args and args[0] == "scp")
+            ):
+                result_phase = upload_phase
+        return PhaseResult(
+            result_phase,
+            returncode,
+            stdout=stdout,
+            stderr=stderr,
+            commands=commands,
+        )
 
     def _runtime_version(self) -> str:
         """torq-runtime package version installed in the DUT venv (cached).
@@ -376,43 +488,47 @@ class DutDeployRunner:
         return version
 
     def acquire_board(self) -> None:
-        """Acquire and lock one DUT board through the suite's shared pool.
-
-        Mirrors the legacy demo_executor._build_target: the board comes from
-        the shared control-file allocation (cross-process locking), so this
-        run cannot collide with another suite/CI using the same farm.
-        TORQ_DUT_SERIAL pins a specific board (still through the lock);
-        without it the first free board is taken.
-        """
+        """Lock a board in an existing Torq allocation or the local ADB pool."""
         if self.serial:
             return
         pin = os.getenv("TORQ_DUT_SERIAL", "").strip()
         print(
-            f"[dut_deploy] acquiring DUT board via suite board pool "
+            f"[dut_deploy] acquiring DUT board via shared board pool "
             f"(control file: {self.board_control_file}, pin: {pin or 'any free board'})"
         )
-        ctx = self.board_control.board(address=pin or None)
         try:
-            _board_user, serial, _private_key = ctx.__enter__()
-        except BoardControlError as exc:
+            if self.board_control is None:
+                self.board_control = create_board_control(
+                    self.board_control_file, address=pin or None,
+                )
+            ctx = self.board_control.board(address=pin or None)
+            board_user, serial, private_key = ctx.__enter__()
+        except (BoardControlError, OSError, ValueError) as exc:
             raise DutDeployError(f"Unable to acquire DUT board: {exc}") from exc
         self._board_context = ctx
         self.serial = serial
+        self._board_user = board_user
+        self._private_key = private_key
         print(f"[dut_deploy] acquired and locked DUT board: serial={serial}")
 
     def release_board(self) -> None:
         """Release the board lock held by this runner."""
-        if self._board_context is not None:
-            try:
-                self._board_context.__exit__(None, None, None)
-                print(f"[dut_deploy] released DUT board: serial={self.serial}")
-            except Exception as exc:  # never hide the real result behind release noise
-                print(f"[dut_deploy] WARNING: board release failed: {exc}")
-            finally:
-                self._board_context = None
-        if self._command_runner is not None:
-            self._command_runner.close()
-            self._command_runner = None
+        try:
+            if self._command_runner is not None:
+                try:
+                    self._command_runner.close()
+                finally:
+                    self._command_runner = None
+        finally:
+            if self._board_context is not None:
+                context, self._board_context = self._board_context, None
+                try:
+                    context.__exit__(None, None, None)
+                    print(f"[dut_deploy] released DUT board: serial={self.serial}")
+                finally:
+                    self.serial = ""
+                    self._board_user = ""
+                    self._private_key = None
 
     # --------------------------------------------------------------- phases
     def phase_connectivity(self) -> PhaseResult:
@@ -489,7 +605,13 @@ class DutDeployRunner:
         for demo in self.demos:
             spec = self._spec_for(demo)
             for model_rel in spec["model_dirs"]:
-                model_dir = self.examples_root / "models" / model_rel
+                if self.use_prepared_model_dirs and model_rel not in self.model_dirs:
+                    data.setdefault(demo, {})[Path(model_rel).name] = {
+                        "repo_id": model_rel, "version": "not prepared", "revision": "",
+                    }
+                    lines.append(f"    {model_rel}: not prepared")
+                    continue
+                model_dir = self._local_model_dir(model_rel)
                 record = {
                     "repo_id": model_rel,
                     "version": "HEAD (untracked)",
@@ -611,17 +733,23 @@ class DutDeployRunner:
             return result
         return self._push_source_and_bootstrap_venv(info)
 
-    def phase_push_models(self) -> PhaseResult:
-        """Push every selected demo's model dirs from host to DUT."""
+    def phase_push_models(
+        self, demo_name: str | None = None, model_repo: str | None = None,
+    ) -> PhaseResult:
+        """Push selected model dirs, optionally restricted to one demo/repo."""
+        if demo_name is not None and demo_name not in self.demos:
+            raise DutDeployError(f"Demo {demo_name!r} is not selected for deployment")
         model_dirs: list[str] = []
-        for demo in self.demos:
+        for demo in ([demo_name] if demo_name is not None else self.demos):
             for md in self._spec_for(demo)["model_dirs"]:
-                if md not in model_dirs:
+                if (model_repo is None or md == model_repo) and md not in model_dirs:
                     model_dirs.append(md)
+        if model_repo is not None and not model_dirs:
+            raise DutDeployError(f"Model repository {model_repo!r} is not selected for deployment")
         info_lines = ["[dut_deploy] push models:"]
         missing = []
         for md in model_dirs:
-            local = self.examples_root / "models" / md
+            local = self._local_model_dir(md)
             if not local.is_dir():
                 missing.append(md)
                 continue
@@ -632,14 +760,18 @@ class DutDeployRunner:
             info += f"    MISSING on host: {missing}\n"
         print(info)
 
-        result = PhaseResult("push-models", 0, info, "")
+        phase = "push-models" if demo_name is None else (
+            f"push-models-{demo_name}__{Path(model_repo).name}" if model_repo
+            else f"push-models-{demo_name}"
+        )
+        result = PhaseResult(phase, 0, info, "")
         if missing:
             result.returncode = 1
             result.stderr = f"host-side models missing: {missing}\n"
         for md in model_dirs:
             if md in missing:
                 continue
-            local = self.examples_root / "models" / md
+            local = self._local_model_dir(md)
             remote_parent = f"{self.remote_root}/models/{Path(md).parent}"
             mkdir = self._shell(f"mkdir -p {shlex.quote(remote_parent)}")
             result.commands.extend(mkdir.commands)
@@ -685,31 +817,17 @@ class DutDeployRunner:
             f"[dut_deploy] kernel module swap:\n"
             f"    local : {self.ko}  ({_file_size(self.ko)})\n"
             f"    remote: {remote_ko}\n"
-            f"    steps : rmmod syna_npu -> adb push -> insmod {remote_ko} -> lsmod verify\n"
+            f"    steps : shared board setup API (rmmod -> upload -> insmod -> verify)\n"
         )
         print(info)
-        steps = []
-        steps.append(self._shell("rmmod syna_npu 2>/dev/null || true"))
-        push_ko = self._push(self.ko, remote_ko)
-        push_ko.phase = "push-ko"
-        push_ko.stdout = info + push_ko.stdout
-        steps.append(push_ko)
-        steps.append(self._shell(f"insmod {shlex.quote(remote_ko)}"))
-        steps.append(self._shell("lsmod | grep syna_npu || echo 'syna_npu NOT LOADED'"))
-        all_commands: list[str] = []
-        for st in steps:
-            all_commands.extend(st.commands)
-        failed = [st for st in steps if not st.passed]
-        if "syna_npu NOT LOADED" in steps[-1].stdout:
-            failed.append(steps[-1])
-        if failed:
-            merged = failed[0]
-            merged.stdout = "\n---\n".join(st.stdout for st in failed)
-            merged.stderr = "\n---\n".join(st.stderr for st in failed)
-            merged.commands = all_commands
-            return merged
-        steps[-1].commands = all_commands
-        return steps[-1]
+        return self._run_board_setup_phase(
+            "ko-swap",
+            info,
+            upload_phase="push-ko",
+            local_ko_path=self.ko,
+            remote_ko_path=remote_ko,
+            continue_on_error=True,
+        )
 
     def phase_wheel_install(self) -> PhaseResult:
         wheel_name = Path(self.wheel).name
@@ -721,51 +839,46 @@ class DutDeployRunner:
             f"    install into: {self.remote_root}/.venv  (pip --force-reinstall --no-deps)\n"
         )
         print(info)
-        upload = self._push(self.wheel, remote_wheel)
-        if not upload.passed:
-            upload.phase = "push-wheel"
-            upload.stdout = info + upload.stdout
-            return upload
-        script = (
-            f"cd {shlex.quote(self.remote_root)} && . {shlex.quote(self.remote_root + '/.venv/bin/activate')} && "
-            f"pip install --force-reinstall --no-deps {shlex.quote(remote_wheel)} && "
-            f"pip show torq-runtime | grep -E '^(Name|Version)' && "
-            f"python -c 'import torq.runtime; print(\"torq.runtime import OK\")'"
+        result = self._run_board_setup_phase(
+            "wheel-install",
+            info,
+            upload_phase="push-wheel",
+            local_runtime_wheel_path=self.wheel,
+            remote_venv_path=f"{self.remote_root}/.venv",
         )
-        result = self._shell(script)
-        result.commands = [*upload.commands, *result.commands]
-        result.stdout = info + result.stdout
-        if result.passed:
-            self._runtime_version_cache = None
-            result.stdout += f"\n[dut_deploy] installed {wheel_name} on DUT\n"
-            pip_list = self._shell(
-                f"cd {shlex.quote(self.remote_root)} && "
-                f". {shlex.quote(self.remote_root + '/.venv/bin/activate')} && pip list"
+        if not result.passed:
+            return result
+
+        self._runtime_version_cache = None
+        result.stdout += f"\n[dut_deploy] installed {wheel_name} on DUT\n"
+        pip_list = self._shell(
+            f"cd {shlex.quote(self.remote_root)} && "
+            f". {shlex.quote(self.remote_root + '/.venv/bin/activate')} && pip list"
+        )
+        result.commands.extend(pip_list.commands)
+        result.stdout += pip_list.stdout
+        result.stderr += pip_list.stderr
+        if not pip_list.passed:
+            result.returncode = pip_list.returncode
+            result.stderr += "\n[dut_deploy] failed to collect installed runtime metadata\n"
+        elif not any(
+            len(parts := line.split()) >= 2 and parts[0] == "torq-runtime"
+            for line in pip_list.stdout.splitlines()
+        ):
+            result.returncode = 1
+            result.stderr += "\n[dut_deploy] torq-runtime missing from installed DUT pip list\n"
+        try:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            pip_cmd = pip_list.commands[0] if pip_list.commands else "(pip list)"
+            (self.log_dir / "dut_pip_list.log").write_text(
+                f"returncode: {result.returncode}\n"
+                f"$ {pip_cmd}\n\n"
+                f"{pip_list.stdout if result.passed else ''}",
+                encoding="utf-8",
             )
-            result.commands.extend(pip_list.commands)
-            result.stdout += pip_list.stdout
-            result.stderr += pip_list.stderr
-            if not pip_list.passed:
-                result.returncode = pip_list.returncode
-                result.stderr += "\n[dut_deploy] failed to collect installed runtime metadata\n"
-            elif not any(
-                len(parts := line.split()) >= 2 and parts[0] == "torq-runtime"
-                for line in pip_list.stdout.splitlines()
-            ):
-                result.returncode = 1
-                result.stderr += "\n[dut_deploy] torq-runtime missing from installed DUT pip list\n"
-            try:
-                self.log_dir.mkdir(parents=True, exist_ok=True)
-                pip_cmd = pip_list.commands[0] if pip_list.commands else "(pip list)"
-                (self.log_dir / "dut_pip_list.log").write_text(
-                    f"returncode: {result.returncode}\n"
-                    f"$ {pip_cmd}\n\n"
-                    f"{pip_list.stdout if result.passed else ''}",
-                    encoding="utf-8",
-                )
-            except OSError as exc:
-                result.returncode = 1
-                result.stderr += f"\n[dut_deploy] failed to write installed runtime metadata: {exc}\n"
+        except OSError as exc:
+            result.returncode = 1
+            result.stderr += f"\n[dut_deploy] failed to write installed runtime metadata: {exc}\n"
         return result
 
     # ------------------------------------------------- per-demo inference
@@ -807,7 +920,7 @@ class DutDeployRunner:
             return f"{self.remote_root}/models/{model_rel}/{'/'.join(parts)}"
 
         for model_rel in model_dirs:
-            local_model = self.examples_root / "models" / model_rel
+            local_model = self._local_model_dir(model_rel)
             mdir = f"{self.remote_root}/models/{model_rel}"
             repo_name = Path(model_rel).name
             if builder in ("llm_chat", "llm_chat_plain"):
@@ -1108,7 +1221,7 @@ class DutDeployRunner:
             model_dirs = [model_dir]
         targets: list[tuple[str, str]] = []
         for model_rel in model_dirs:
-            local_model = self.examples_root / "models" / model_rel
+            local_model = self._local_model_dir(model_rel)
             mdir = f"{self.remote_root}/models/{model_rel}"
             dir_name = Path(model_rel).name
             if demo in primary:
@@ -1297,7 +1410,7 @@ class DutDeployRunner:
 
 
 # --------------------------------------------------------------------------
-# Standalone debug driver (no TorqExamplesTest / pytest dependency)
+# Standalone debug driver (no tests_host / pytest dependency)
 # --------------------------------------------------------------------------
 
 def _print_result(result: PhaseResult) -> None:
