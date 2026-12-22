@@ -5,7 +5,7 @@ YOLOv8 and YOLO26 (nano + small) object detection using SL2610 Torq VMFBs.
 ## Setup
 
 Use Python 3.12 on Linux x86_64 (glibc 2.39 or newer). This demo requires
-`torq-runtime` 3.0.0b1; the repo-root [requirements.txt](../requirements.txt)
+`torq-runtime` 3.0.0b3; the repo-root [requirements.txt](../requirements.txt)
 pins 2.3.0, so use a separate virtual environment.
 
 ```sh
@@ -30,7 +30,9 @@ sample media; it does not download the source TFLite models.
 
 Run from the `object_detection_ultralytics` directory. The model defaults to
 the downloaded VMFB for `--variant` (default: `yolov8n-224`); pass `--model`
-to use a different file.
+to use a different file. If its exported resolution differs from the selected
+variant, also pass `--input-size`. Inference stops if the model's output shape
+does not match the selected resolution.
 
 ### Image inference
 

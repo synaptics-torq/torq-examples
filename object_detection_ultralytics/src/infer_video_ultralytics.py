@@ -22,12 +22,12 @@ from object_detection_ultralytics.src.infer_ultralytics import (
     DEFAULT_TDA,
     add_ultralytics_args,
     decode_boxes,
-    expected_output_shape,
     letterbox,
     load_labels,
     name_detections,
     postprocess,
     resolve_variant_model,
+    validate_output_shape,
 )
 from object_detection_ultralytics.setup_demo import require_runtime
 from utils.log import configure_logging
@@ -42,18 +42,11 @@ from utils.video import build_video_argparser, run_video_inference_loop
 
 
 def make_process_fn(runner, labels, input_size, conf_thresh, iou_thresh):
-    expected = expected_output_shape(input_size)
-    warned_bad_shape = False
-
     def process_fn(bgr_frame):
-        nonlocal warned_bad_shape
         orig_shape = bgr_frame.shape[:2]
         input_data, pad = letterbox(bgr_frame, (input_size, input_size))
         raw = np.asarray(runner.infer(input_data), dtype=np.float32)
-        if raw.shape != expected and not warned_bad_shape:
-            print(f"Warning: Output shape {raw.shape} is not the expected "
-                  f"{expected} anchor layout; decode may be wrong.")
-            warned_bad_shape = True
+        validate_output_shape(raw, input_size)
         dets = postprocess(
             decode_boxes(raw, orig_shape, pad),
             orig_shape[1], orig_shape[0],

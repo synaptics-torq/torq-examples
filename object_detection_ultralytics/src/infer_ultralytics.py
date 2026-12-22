@@ -126,6 +126,15 @@ def expected_output_shape(input_size):
     return (1, 84, sum((input_size // stride) ** 2 for stride in (8, 16, 32)))
 
 
+def validate_output_shape(raw, input_size):
+    expected = expected_output_shape(input_size)
+    if raw.shape != expected:
+        raise ValueError(
+            f"Output shape {raw.shape} does not match the expected {expected} "
+            "anchor layout; check --variant, --model and --input-size."
+        )
+
+
 def postprocess(dets, img_w, img_h, conf_thresh=CONF_THRESH, iou_thresh=IOU_THRESH, max_det=MAX_DET):
     """dets: [N, 6] (x, y, w, h, score, cls). Returns [(cls, score, [x, y, w, h]), ...]."""
     keep = dets[dets[:, 4] > conf_thresh]
@@ -190,10 +199,7 @@ def main():
         print(f"Time: {runner.infer_time_ms:.3f}ms")
 
         print("\n[3/4] Processing...")
-        expected = expected_output_shape(input_size)
-        if raw.shape != expected:
-            print(f"Warning: Output shape {raw.shape} is not the expected {expected} "
-                  "anchor layout; decode may be wrong.")
+        validate_output_shape(raw, input_size)
 
         dets = postprocess(decode_boxes(raw, orig_shape, pad),
                            orig_shape[1], orig_shape[0], args.conf, args.iou)

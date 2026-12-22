@@ -4,5 +4,4 @@ requests==2.33.1
 tqdm~=4.67.1
 Pillow
 opencv-python-headless
-torq_runtime @ https://github.com/synaptics-torq/torq-compiler/releases/download/v3.0.0b1/torq_runtime-3.0.0b1-cp312-cp312-manylinux_2_39_x86_64.whl ; platform_machine == "x86_64"
-torq_runtime @ https://github.com/synaptics-torq/torq-compiler/releases/download/v3.0.0b1/torq_runtime-3.0.0b1-cp312-cp312-manylinux_2_39_aarch64.whl ; platform_machine == "aarch64"
+torq-runtime==3.0.0b3

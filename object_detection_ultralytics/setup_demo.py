@@ -31,7 +31,7 @@ VARIANTS: Final[dict[str, tuple[str, ...]]] = {
 }
 _REPO_BY_NAME: Final[dict[str, str]] = {repo.rsplit("/", 1)[-1]: name
                                         for name, repo in REPOS.items()}
-_RUNTIME_VERSION: Final[str] = "3.0.0b1"
+_RUNTIME_VERSION: Final[str] = "3.0.0b3"
 
 
 def require_runtime() -> None:
@@ -40,7 +40,7 @@ def require_runtime() -> None:
         installed_runtime = importlib.metadata.version("torq-runtime")
     except importlib.metadata.PackageNotFoundError as exc:
         raise MissingRequirementsError(
-            "torq-runtime 3.0.0b1 is required. Run: pip install -r "
+            f"torq-runtime {_RUNTIME_VERSION} is required. Run: pip install -r "
             f"{Path(__file__).parent / 'requirements.txt'}"
         ) from exc
     if installed_runtime != _RUNTIME_VERSION:
