@@ -12,8 +12,7 @@ Simple examples demonstrating inference and profiling with [Torq](https://synapt
 | [qwen3](qwen3/) | Interactive chat with Qwen3 0.6B (non-thinking mode) |
 | [moonshine](moonshine/) | WAV file transcription with Moonshine-tiny (EN) |
 | [moonshine_streaming](moonshine_streaming/) | Real-time microphone streaming transcription with Moonshine-tiny (EN) |
-| [object_detection](object_detection/) | YOLOv8n, YOLOv26n and YOLOv26s image and video object detection |
-| [object_detection_ultralytics](object_detection_ultralytics/) | YOLOv8 / YOLO26 Ultralytics SL2610 exports (Torq runtime 3.0.0b3; separate environment) |
+| [object_detection](object_detection/) | YOLOv8 / YOLO26 Ultralytics SL2610 exports: image and video object detection |
 | [LiquidAI-LFM2.5](LiquidAI/LiquidAI-LFM2.5/) | Interactive text chat with LiquidAI LFM2.5 (230M / 350M) |
 | [LiquidAI-LFM2-VL-450M](LiquidAI/LiquidAI-LFM2-VL-450M/) | Image captioning / VLM with LiquidAI LFM2-VL-450M (INT8) |
 | [pose_estimation](pose_estimation/) | YOLOv8n pose estimation |
