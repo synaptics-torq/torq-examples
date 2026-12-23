@@ -90,7 +90,7 @@ Image inference options:
 - `--input-size`: letterbox size when `--model`'s export differs from `--variant`
 - `--labels`: label JSON file to map class IDs to names
 - `--device`: Torq device URI, defaults to `torq`
-- `--tda {cpu,dmabuf}`: allocator backing Torq buffers, defaults to `cpu`
+- `--tda {cpu,dmabuf}`: allocator backing Torq buffers, defaults to `dmabuf`
 - `--no-refresh`: skip the Hugging Face freshness check (offline/airgapped runs)
 - `--device-io`: preallocate input buffers and keep outputs as device arrays
   (enabled automatically with `--tda dmabuf`)

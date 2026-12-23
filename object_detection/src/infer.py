@@ -40,8 +40,8 @@ from utils.version import warn_if_runtime_mismatch
 CONF_THRESH = 0.25
 IOU_THRESH = 0.7
 MAX_DET = 300
-# DMA-BUF can overrun XRAM with these exports on SL2619 board images.
-DEFAULT_TDA = "cpu"
+# Matches the other demos: dmabuf with device-backed I/O (coupled in main()).
+DEFAULT_TDA = "dmabuf"
 
 # All variants share the FP32 [1, 84, N] head; N scales with input size.
 MODEL_VARIANTS = {
