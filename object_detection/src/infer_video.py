@@ -80,6 +80,8 @@ def main():
     args = parser.parse_args()
     configure_logging("INFO")
     warn_if_runtime_mismatch()
+    # dmabuf bindings reach the NPU only through device-allocated buffers.
+    args.device_io = args.device_io or args.tda == "dmabuf"
 
     if args.model is None:
         expected = model_path(args.variant)

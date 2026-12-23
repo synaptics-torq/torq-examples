@@ -91,9 +91,9 @@ Image inference options:
 - `--labels`: label JSON file to map class IDs to names
 - `--device`: Torq device URI, defaults to `torq`
 - `--tda {cpu,dmabuf}`: allocator backing Torq buffers, defaults to `cpu`
-  (`dmabuf` currently overruns XRAM with these exports on SL2619 board images)
 - `--no-refresh`: skip the Hugging Face freshness check (offline/airgapped runs)
 - `--device-io`: preallocate input buffers and keep outputs as device arrays
+  (enabled automatically with `--tda dmabuf`)
 - `--save-image`: save the annotated output image as `output_yolo.jpg`
 - `--display`: show the annotated image with GStreamer/Wayland
 - `--conf`, `--iou`: detection confidence and NMS IoU thresholds

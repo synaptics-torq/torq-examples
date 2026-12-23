@@ -207,16 +207,18 @@ def main():
         help="Skip the Hugging Face check for updated models (offline/airgapped runs)",
     )
     parser.add_argument("--tda", choices=["cpu", "dmabuf"], default=DEFAULT_TDA,
-                        help="Allocator backing Torq device buffers (default: %(default)s; "
-                             "dmabuf fails with an XRAM overrun on SL2619 board images)")
+                        help="Allocator backing Torq device buffers (default: %(default)s)")
     parser.add_argument("--device-io", action="store_true",
-                        help="Preallocate inputs and keep outputs as device arrays")
+                        help="Preallocate inputs and keep outputs as device arrays "
+                             "(enabled automatically with --tda dmabuf)")
     parser.add_argument("--save-image", action="store_true", help="Save the annotated image")
     parser.add_argument("--display", action="store_true", help="Display annotated frame")
     add_od_args(parser)
     args = parser.parse_args()
     configure_logging("INFO")
     warn_if_runtime_mismatch()
+    # dmabuf bindings reach the NPU only through device-allocated buffers.
+    args.device_io = args.device_io or args.tda == "dmabuf"
 
     if args.model is None:
         expected = model_path(args.variant)
