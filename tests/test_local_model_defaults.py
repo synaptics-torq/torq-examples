@@ -31,6 +31,7 @@ face_setup = _load_setup(("Face_ID", "setup_demo.py"))
 
 from moonshine import setup_demo as moonshine_setup  # noqa: E402
 from moonshine_streaming import setup_demo as moonshine_streaming_setup  # noqa: E402
+from opus_mt import setup_demo as opus_mt_setup  # noqa: E402
 from pose_estimation import setup_demo as pose_setup  # noqa: E402
 
 
@@ -150,6 +151,50 @@ def test_moonshine_incomplete_dir_returns_none(tmp_path):
         moonshine_setup._MOONSHINE_REQUIRED_FILES[:2],
     )
     assert moonshine_setup.local_moonshine_model_dir(base_dir=tmp_path) is None
+
+
+def _opus_mt_pair_files(pair, names=None):
+    return [f"{pair}/{name}" for name in (names or opus_mt_setup._pair_files(pair))]
+
+
+def test_opus_mt_separate_vocabulary_pair_needs_its_target_tokenizer(tmp_path):
+    repo_dir = _make_dir(
+        tmp_path,
+        opus_mt_setup.OPUS_MT_HF_REPO,
+        _opus_mt_pair_files("en-ko", opus_mt_setup._OPUS_MT_REQUIRED_FILES),
+    )
+    assert opus_mt_setup.local_opus_mt_model_dir("en-ko", base_dir=tmp_path) is None
+    (repo_dir / "en-ko" / "target_tokenizer.json").write_text("{}")
+    assert opus_mt_setup.local_opus_mt_model_dir("en-ko", base_dir=tmp_path) == repo_dir / "en-ko"
+
+
+def test_opus_mt_default_returns_the_first_complete_language_pair(tmp_path):
+    repo_dir = _make_dir(tmp_path, opus_mt_setup.OPUS_MT_HF_REPO, _opus_mt_pair_files("en-zh"))
+    assert opus_mt_setup.local_opus_mt_model_dir(base_dir=tmp_path) == repo_dir / "en-zh"
+
+
+def test_opus_mt_language_pair_selects_its_own_folder(tmp_path):
+    repo_dir = _make_dir(
+        tmp_path, opus_mt_setup.OPUS_MT_HF_REPO, _opus_mt_pair_files("en-es") + _opus_mt_pair_files("ko-en")
+    )
+    assert opus_mt_setup.local_opus_mt_model_dir("ko-en", base_dir=tmp_path) == repo_dir / "ko-en"
+    assert opus_mt_setup.local_opus_mt_model_dir("en-es", base_dir=tmp_path) == repo_dir / "en-es"
+    assert opus_mt_setup.local_opus_mt_model_dir("en-ja", base_dir=tmp_path) is None
+    assert opus_mt_setup.installed_pairs(repo_dir) == ["en-es", "ko-en"]
+
+
+def test_opus_mt_incomplete_pair_returns_none(tmp_path):
+    _make_dir(
+        tmp_path,
+        opus_mt_setup.OPUS_MT_HF_REPO,
+        _opus_mt_pair_files("en-es", opus_mt_setup._OPUS_MT_REQUIRED_FILES[:2]),
+    )
+    assert opus_mt_setup.local_opus_mt_model_dir(base_dir=tmp_path) is None
+
+
+def test_opus_mt_custom_repo_holds_one_model_at_its_root(tmp_path):
+    model_dir = _make_dir(tmp_path, "custom/opus-mt", opus_mt_setup._OPUS_MT_REQUIRED_FILES)
+    assert opus_mt_setup.local_opus_mt_model_dir("custom/opus-mt", base_dir=tmp_path) == model_dir
 
 
 def test_moonshine_streaming_default_returns_the_model_dir(tmp_path):
