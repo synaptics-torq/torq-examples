@@ -83,56 +83,30 @@ def resolve_lm_head_path(
     return discovered
 
 
-def discover_prefill_model_path(model_path: str | os.PathLike) -> Path | None:
-    """Find a sibling batched prefill VMFB for *model_path*, when unambiguous.
-
-    Matches the same rules as :func:`discover_lm_head_path` but looks for
-    ``prefill`` in the file name (e.g. ``transformer_prefill.vmfb``).
-    """
-    model_path = Path(model_path).resolve()
-    candidates = []
-    for path in sorted(model_path.parent.glob("*.vmfb*")):
-        if path.resolve() == model_path:
-            continue
-        if path.suffix.lower() in _SIDECAR_SUFFIXES:
-            continue
-        normalized_stem = path.stem.lower().replace("-", "_")
-        if "prefill" in normalized_stem:
-            candidates.append(path)
-
-    if not candidates:
-        return None
-    if len(candidates) == 1:
-        return candidates[0]
-
-    candidate_list = ", ".join(str(path) for path in candidates)
-    raise ValueError(
-        "Found multiple batched prefill candidates next to model. "
-        f"Please pass --batch-prefill-model explicitly. Candidates: {candidate_list}"
-    )
-
-
-def resolve_prefill_model_path(
-    model_path: str | os.PathLike,
-    prefill_model_path: str | os.PathLike | None = None,
-    *,
-    disable_prefill: bool = False,
-    logger: logging.Logger | None = None,
-) -> Path | None:
-    """Resolve explicit, disabled, or auto-discovered prefill model selection."""
-    if prefill_model_path is not None and disable_prefill:
-        raise ValueError(
-            "--batch-prefill-model and --no-batch-prefill-model cannot be used together."
-        )
-    if prefill_model_path is not None:
-        return Path(prefill_model_path)
-    if disable_prefill:
-        return None
-
-    discovered = discover_prefill_model_path(model_path)
-    if discovered is not None and logger is not None:
-        logger.info("Auto-discovered batched prefill model '%s'", str(discovered))
-    return discovered
+def _batch_prefill_sizes_from_model(
+    model,
+    disable_prefill: bool,
+) -> tuple[int, ...]:
+    invoker = getattr(model, "_invoker", None)
+    vm_function = getattr(invoker, "vm_function", None)
+    reflection = getattr(vm_function, "reflection", None) or {}
+    if "torq.batch_sizes" not in reflection:
+        return ()
+    sizes = reflection["torq.batch_sizes"]
+    message = "VMFB torq.batch_sizes must contain distinct positive sizes including 1"
+    if isinstance(sizes, str):
+        try:
+            sizes = [int(part) for part in sizes.split(",")]
+        except ValueError as error:
+            raise ValueError(message) from error
+    if (
+        not isinstance(sizes, (list, tuple))
+        or any(type(size) is not int or size < 1 for size in sizes)
+        or len(set(sizes)) != len(sizes)
+        or 1 not in sizes
+    ):
+        raise ValueError(message)
+    return (1,) if disable_prefill else tuple(sorted(sizes))
 
 
 def resolve_token_id_lut(
@@ -188,25 +162,6 @@ def resolve_token_id_lut(
     return token_id_lut
 
 
-def _tensor_signature(info) -> tuple[tuple, object]:
-    """Comparable (shape, dtype) signature of a tensor metadata entry."""
-    try:
-        dtype = np.dtype(info.dtype)
-    except (AttributeError, TypeError, ValueError):
-        dtype = str(info.dtype)
-    return tuple(info.shape), dtype
-
-
-def _tensor_signature_matches(a, b) -> bool:
-    return _tensor_signature(a) == _tensor_signature(b)
-
-
-def _tensor_info(info) -> str:
-    """Short "shape/dtype" description of a tensor metadata entry."""
-    shape, dtype = _tensor_signature(info)
-    return f"shape={shape}, dtype={dtype}"
-
-
 class DecoderOnlyLLMRunner(ABC):
     """Shared runner for decoder-only LLM VMFBs with managed KV cache."""
 
@@ -245,10 +200,7 @@ class DecoderOnlyLLMRunner(ABC):
         "_last_infer_ns",
         "_time_to_first_token_ns",
         "_start_time_ns",
-        "_prefill_model",
-        "_prefill_size",
-        "_prefill_emb_buf",
-        "_prefill_id_buf",
+        "_batch_prefill_sizes",
     )
 
     def __init__(
@@ -267,7 +219,6 @@ class DecoderOnlyLLMRunner(ABC):
         device_io: bool = False,
         lm_head_path: str | os.PathLike | None = None,
         disable_lm_head: bool = False,
-        prefill_model_path: str | os.PathLike | None = None,
         disable_prefill: bool = False,
     ) -> None:
         self._logger = logging.getLogger(self.__class__.__name__)
@@ -279,18 +230,21 @@ class DecoderOnlyLLMRunner(ABC):
             disable_lm_head=disable_lm_head,
             logger=self._logger,
         )
-        prefill_path = resolve_prefill_model_path(
-            model_path,
-            prefill_model_path,
-            disable_prefill=disable_prefill,
-            logger=self._logger,
-        )
         self._model = ManagedSelfAttnCacheRunner(
             model_path,
             n_threads=n_threads,
             runtime_flags=runtime_flags,
             device_io=device_io,
         )
+        self._batch_prefill_sizes = _batch_prefill_sizes_from_model(
+            self._model,
+            disable_prefill,
+        )
+        if self._batch_prefill_sizes:
+            self._logger.info(
+                "Decoder prefill chunk sizes in use: %s",
+                ", ".join(map(str, self._batch_prefill_sizes)),
+            )
         if lm_head_path is not None:
             self._model = SplitLMHeadRunner(
                 self._model,
@@ -364,28 +318,6 @@ class DecoderOnlyLLMRunner(ABC):
 
         self._init_step_buffers()
 
-        self._prefill_model = None
-        self._prefill_size = None
-        self._prefill_emb_buf = None
-        self._prefill_id_buf = None
-        if prefill_path is not None:
-            self._setup_prefill_model(prefill_path, n_threads, runtime_flags, device_io)
-            prefill_token_info = self._prefill_model.inputs_info[0]
-            if self._token_embeddings is not None:
-                self._prefill_emb_buf = np.zeros(
-                    (1, self._prefill_size, self._token_embeddings.shape[-1]),
-                    dtype=np.dtype(prefill_token_info.dtype),
-                )
-            else:
-                self._prefill_id_buf = np.zeros(
-                    prefill_token_info.shape, dtype=np.dtype(prefill_token_info.dtype)
-                )
-        else:
-            self._logger.debug(
-                "No batched prefill model available; prompts will be "
-                "prefilled with single-token decode steps."
-            )
-
         self._turn_pos = 0
         self._pending_token = None
         self._cache_tokens = []
@@ -422,11 +354,6 @@ class DecoderOnlyLLMRunner(ABC):
     @property
     def max_seq_len(self) -> int:
         return self._max_seq_len
-
-    @property
-    def prefill_size(self) -> int | None:
-        """Fixed prompt chunk size when a batched prefill model is loaded."""
-        return self._prefill_size
 
     @property
     def last_infer_time(self) -> float:
@@ -529,7 +456,7 @@ class DecoderOnlyLLMRunner(ABC):
             self._id_buf = None
         else:
             self._emb_buf = None
-            self._id_buf = np.zeros(token_info.shape, dtype=np.dtype(token_info.dtype))
+            self._id_buf = np.zeros([1, 1, *token_info.shape[2:]], dtype=np.dtype(token_info.dtype))
         self._extra_step_inputs = self._build_extra_step_inputs(in_info[2:n_user])
 
     def _build_extra_step_inputs(self, infos) -> list[np.ndarray]:
@@ -542,13 +469,7 @@ class DecoderOnlyLLMRunner(ABC):
         return [np.ones(info.shape, dtype=np.dtype(info.dtype)) for info in infos]
 
     def _validate_decode_model(self) -> None:
-        """Fail early when the main model is not a single-token decode build.
-
-        A fixed-size batched build (for example a ``transformer_prefill.vmfb``
-        export deployed over the main model path) only rejects a single
-        token deep inside the runtime with an opaque shape assertion. Catch
-        it at load time and say how to fix the deployment.
-        """
+        """Require a decoder that can run a single-token step."""
         info = self._model.inputs_info
         if not info or not info[0].shape:
             return
@@ -559,15 +480,16 @@ class DecoderOnlyLLMRunner(ABC):
                 f"{shape[0]} (first input shape {shape}); only batch size "
                 "1 is supported."
             )
+        if len(shape) > 1 and shape[1] is None and not self._batch_prefill_sizes:
+            raise ValueError(
+                f"Dynamic decoder '{self._model.model_path}' is missing torq.batch_sizes. "
+                "Use the batch-prefill exporter and a matching Torq runtime wheel."
+            )
         if len(shape) > 1 and isinstance(shape[1], int) and shape[1] > 1:
             raise ValueError(
                 f"Model '{self._model.model_path}' expects {shape[1]} tokens "
-                f"per step (first input shape {shape}); it looks like a "
-                "fixed-size batched build rather than the single-token "
-                "decode model. Pass the decode model (e.g. "
-                "'transformer.vmfb') via -m, and provide the batched build "
-                "as a sibling 'transformer_prefill.vmfb' or via "
-                "--batch-prefill-model."
+                f"per step (first input shape {shape}). Torq v3.0.0 removed "
+                "fixed-size prefill models. Pass a single-token or dynamic decoder via -m."
             )
 
     def _query_model_seq_len(self) -> int | None:
@@ -645,15 +567,7 @@ class DecoderOnlyLLMRunner(ABC):
         compute_logits: bool = True,
         sample_next: bool = True,
     ) -> int:
-        """Run one or more consecutive tokens through *model*.
-
-        A single token is the usual decode step on the main model. A
-        fixed-size chunk is a batched prefill step: the prefill model's graph
-        expands the single *seq_pos* (the chunk's start position) across the
-        whole chunk and returns the final position's sampleable output (its
-        hidden state routed through the shared LM head, or logits when the
-        prefill model has the head baked in).
-        """
+        """Run a decode step or a compiled prompt chunk through the decoder."""
         if sample_next and not compute_logits:
             raise ValueError("sample_next=True requires compute_logits=True")
 
@@ -664,13 +578,15 @@ class DecoderOnlyLLMRunner(ABC):
             else:
                 self._id_buf[0, 0] = tokens[0]
                 first = self._id_buf
-        else:
-            if self._prefill_emb_buf is not None:
-                self._prefill_emb_buf[...] = self._token_embeddings[tokens]
-                first = self._prefill_emb_buf
+        elif self._batch_prefill_sizes:
+            if len(tokens) not in self._batch_prefill_sizes:
+                raise ValueError(f"unsupported token count {len(tokens)}; compiled sizes are {self._batch_prefill_sizes}")
+            if self._emb_buf is not None:
+                first = np.asarray(self._token_embeddings[tokens], dtype=self._emb_buf.dtype)[None, ...]
             else:
-                self._prefill_id_buf[0, :] = tokens
-                first = self._prefill_id_buf
+                first = np.asarray([tokens], dtype=self._id_buf.dtype)
+        else:
+            raise ValueError("a static decoder accepts one token per step")
 
         self._pos_buf[0, 0] = seq_pos
         step_inputs = [first, self._pos_buf, *self._extra_step_inputs]
@@ -699,149 +615,6 @@ class DecoderOnlyLLMRunner(ABC):
                 self._tokenizer.decode([token_id], skip_special_tokens=False),
             )
         return token_id
-
-    def _setup_prefill_model(
-        self,
-        prefill_path: str | os.PathLike,
-        n_threads: int | None,
-        runtime_flags: list[str] | None,
-        device_io: bool,
-    ) -> None:
-        """Load the fixed-size batched prefill model for prompt chunks."""
-        decode_body = (
-            self._model._body
-            if isinstance(self._model, SplitLMHeadRunner)
-            else self._model
-        )
-        prefill_body = ManagedSelfAttnCacheRunner(
-            prefill_path,
-            n_threads=n_threads,
-            runtime_flags=runtime_flags,
-            device_io=device_io,
-        )
-        prefill_size = self._query_prefill_size(prefill_body)
-        if prefill_size >= self._max_seq_len:
-            raise ValueError(
-                f"Batched prefill size {prefill_size} from '{prefill_path}' "
-                f"must be smaller than the model max sequence length {self._max_seq_len}."
-            )
-        # The prefill model and the decode model have the same per-layer cache
-        # layout; use one set of on-device buffers for both.
-        prefill_body.share_kv_cache(decode_body)
-        self._validate_prefill_inputs(prefill_body, prefill_size)
-        self._prefill_size = prefill_size
-        self._prefill_model = self._wrap_prefill_model(prefill_body)
-        self._logger.info(
-            "Loaded %d-token batched prefill model '%s'", prefill_size, str(prefill_path)
-        )
-
-    def _wrap_prefill_model(self, prefill_body):
-        """Adapt the prefill body so its first output is sampleable logits.
-
-        The decode model's first output is always logits (a fused head, or
-        the split head applied on the way out), so the prefill model must
-        land in the same space:
-
-        * prefill emits the head's *input* (hidden states) -> route it
-          through the standalone head.
-        * prefill already emits logits (head baked in at export time) -> use
-          it directly, no wrapper.
-        """
-        prefill_out = prefill_body.outputs_info[0]
-        if isinstance(self._model, SplitLMHeadRunner):
-            head_in = self._model._lm_head.inputs_info[0]
-            if _tensor_signature_matches(prefill_out, head_in):
-                self._logger.info(
-                    "Prefill model emits hidden states; reusing the decode "
-                    "model's compiled LM head."
-                )
-                return SplitLMHeadRunner(prefill_body, self._model._lm_head)
-            if _tensor_signature_matches(prefill_out, self._model.outputs_info[0]):
-                self._logger.info(
-                    "Prefill model has its LM head baked in; using it directly."
-                )
-                return prefill_body
-            raise ValueError(
-                f"Prefill model's first output {_tensor_info(prefill_out)} "
-                f"matches neither the LM head input {_tensor_info(head_in)} "
-                f"nor the decode model's logits "
-                f"{_tensor_info(self._model.outputs_info[0])}; cannot use it "
-                "for batched prefill."
-            )
-        if _tensor_signature_matches(prefill_out, self._model.outputs_info[0]):
-            return prefill_body
-        raise ValueError(
-            "Batched prefill model emits hidden states, but the decode model "
-            "has no standalone LM head to sample from. Load the split decode "
-            "pair (transformer.vmfb + lm_head.vmfb) or a prefill model with "
-            "a fused head."
-        )
-
-    def _validate_prefill_inputs(self, prefill_body, prefill_size: int) -> None:
-        """Prefill and decode models must take the same per-step inputs.
-
-        The same buffers (positions, extra inputs) are fed to both models
-        every step, so everything but the token input's sequence length must
-        line up; a mismatch would otherwise surface as an opaque runtime
-        shape assertion deep in inference.
-        """
-        decode_in = self._model.inputs_info
-        prefill_in = prefill_body.inputs_info
-        n_decode_user = len(decode_in) - self._model.n_cache_inputs
-        n_prefill_user = len(prefill_in) - prefill_body.n_cache_inputs
-        if n_prefill_user != n_decode_user:
-            raise ValueError(
-                f"Prefill model has {n_prefill_user} non-cache inputs, the "
-                f"decode model has {n_decode_user}; they must match."
-            )
-        d_tok, p_tok = decode_in[0], prefill_in[0]
-        d_shape, d_dtype = _tensor_signature(d_tok)
-        p_shape, p_dtype = _tensor_signature(p_tok)
-        if d_dtype != p_dtype:
-            raise ValueError(
-                f"Prefill token input {_tensor_info(p_tok)} does not match "
-                f"the decode model's token input {_tensor_info(d_tok)}."
-            )
-        if (
-            len(d_shape) >= 2
-            and isinstance(d_shape[1], int)
-            and isinstance(p_shape[1], int)
-            and (d_shape[1] != 1 or p_shape[1] != prefill_size)
-        ):
-            raise ValueError(
-                f"Prefill token input sequence length {p_shape[1]} does not "
-                f"match its declared chunk size {prefill_size} (decode "
-                f"model expects 1)."
-            )
-        if d_shape[2:] != p_shape[2:]:
-            raise ValueError(
-                f"Prefill token input {_tensor_info(p_tok)} does not match "
-                f"the decode model's token input {_tensor_info(d_tok)}."
-            )
-        for i in range(1, n_decode_user):
-            if not _tensor_signature_matches(decode_in[i], prefill_in[i]):
-                raise ValueError(
-                    f"Prefill non-cache input {i} {_tensor_info(prefill_in[i])} "
-                    f"does not match the decode model's "
-                    f"{_tensor_info(decode_in[i])}."
-                )
-
-    @staticmethod
-    def _query_prefill_size(prefill_body) -> int:
-        """Fixed prompt chunk size from the prefill model's token input shape."""
-        info = prefill_body.inputs_info
-        if not info:
-            raise ValueError(
-                "Prefill model has no input metadata; cannot determine its "
-                "fixed prompt chunk size."
-            )
-        shape = info[0].shape
-        if len(shape) < 2 or not isinstance(shape[1], int) or shape[1] < 1:
-            raise ValueError(
-                f"Cannot determine fixed prefill size from first input shape "
-                f"{shape}; expected (1, N, ...)."
-            )
-        return shape[1]
 
     def _sample(self, logits: np.ndarray) -> int:
         st = time.perf_counter_ns()
@@ -886,53 +659,20 @@ class DecoderOnlyLLMRunner(ABC):
         if not tokens:
             # Nothing to feed: return without consuming a cache slot
             return 0, start
+        if start < 0 or start + len(tokens) > self._max_seq_len:
+            raise ValueError("prompt exceeds decoder context capacity")
         pos = start
-        if self._prefill_model is not None and len(tokens) >= self._prefill_size:
-            chunk = self._prefill_size
-            full_chunks = len(tokens) // chunk
-            remainder = len(tokens) - full_chunks * chunk
-            # Every complete chunk before the final unit is body-only: it only
-            # extends the shared KV cache, so the LM head is skipped.
-            body_only_chunks = full_chunks if remainder else full_chunks - 1
-            for i in range(body_only_chunks):
+        if self._batch_prefill_sizes:
+            consumed, tok = 0, 0
+            while consumed < len(tokens):
                 _raise_if_stopped(should_stop)
-                self._llm_tokens_step(
-                    self._prefill_model,
-                    tokens[i * chunk:(i + 1) * chunk],
-                    pos,
-                    compute_logits=False,
-                    sample_next=False,
-                )
+                chunk = max(n for n in self._batch_prefill_sizes if n <= len(tokens) - consumed)
+                final = consumed + chunk == len(tokens)
+                tok = self._llm_tokens_step(self._model, tokens[consumed:consumed + chunk], pos,
+                    compute_logits=final and produce_next_token, sample_next=final and produce_next_token)
+                consumed += chunk
                 pos += chunk
                 _raise_if_stopped(should_stop)
-            if remainder:
-                # Fall back to single-token decode for any remainder.
-                rem_tokens = tokens[full_chunks * chunk:]
-                for tok_id in rem_tokens[:-1]:
-                    _raise_if_stopped(should_stop)
-                    self.llm_step(tok_id, pos, compute_logits=False, sample_next=False)
-                    pos += 1
-                    _raise_if_stopped(should_stop)
-                _raise_if_stopped(should_stop)
-                tok = self.llm_step(
-                    rem_tokens[-1],
-                    pos,
-                    compute_logits=produce_next_token,
-                    sample_next=produce_next_token,
-                )
-                _raise_if_stopped(should_stop)
-                pos += 1
-            else:
-                _raise_if_stopped(should_stop)
-                tok = self._llm_tokens_step(
-                    self._prefill_model,
-                    tokens[len(tokens) - chunk:],
-                    pos,
-                    compute_logits=produce_next_token,
-                    sample_next=produce_next_token,
-                )
-                _raise_if_stopped(should_stop)
-                pos += chunk
             return tok, pos
         for tok_id in tokens[:-1]:
             _raise_if_stopped(should_stop)

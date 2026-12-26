@@ -30,7 +30,7 @@ By default the demo downloads the newest model version compatible with this repo
 
 ```sh
 cd qwen2_5
-python setup_demo.py --model-version v2.3.0
+python setup_demo.py --model-version v3.0.0
 ```
 
 ## Running
@@ -49,6 +49,8 @@ python src/infer.py --instruct-model
 > [!NOTE]
 > The demo defaults to the DMA/dmabuf allocator with device I/O enabled. Use `--tda cpu` to run with the CPU allocator, or `--no-device-io` to pass user inputs as NumPy arrays.
 
+Dynamic decoders use the chunk sizes compiled into `transformer.vmfb`. Pass `--no-batch-prefill` to prefill one token per step. See [Run a local batch-prefill export](../README.md#run-a-local-batch-prefill-export).
+
 Type `exit` or `quit` to stop the chat session. Run `python src/infer.py -h` to see all
 available inference options.
 
@@ -62,6 +64,4 @@ The model files on Hugging Face come from one
 torq-export-model qwen -s qwen2.5-0.5b-instruct
 ```
 
-It writes `transformer.vmfb`, `lm_head.vmfb.trim` and the host files to
-`models/<hf-repo>/export/torq/converted/static/`. Pass that `transformer.vmfb`
-with `-m` to use your own build.
+It writes `transformer.vmfb`, `lm_head.vmfb.trim`, and the runtime sidecars to `models/<hf-repo>/export/onnx/quantized/static/compiled/`. Pass the path to that `transformer.vmfb` with `-m` to use your own build.

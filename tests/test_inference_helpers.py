@@ -41,7 +41,7 @@ def test_llm_args_defaults():
     args = _llm_parser().parse_args([])
     assert args.model is None
     assert args.lm_head is None and args.no_lm_head is False
-    assert args.batch_prefill_model is None and args.no_batch_prefill_model is False
+    assert args.no_batch_prefill is False
     assert args.max_seq_len is None
     assert args.max_inp_len is None
     assert args.max_gen_tokens is None
@@ -60,7 +60,7 @@ def test_llm_args_values():
         [
             "-m", "x.vmfb",
             "--lm-head", "h.vmfb",
-            "--batch-prefill-model", "p.vmfb",
+            "--no-batch-prefill",
             "--max-seq-len", "512",
             "--max-inp-len", "128",
             "--max-gen-tokens", "64",
@@ -79,7 +79,7 @@ def test_llm_args_values():
     )
     assert args.model == "x.vmfb"
     assert args.lm_head == "h.vmfb"
-    assert args.batch_prefill_model == "p.vmfb"
+    assert args.no_batch_prefill is True
     assert args.max_seq_len == 512
     assert args.max_inp_len == 128
     assert args.max_gen_tokens == 64
@@ -98,18 +98,17 @@ def test_llm_args_lm_head_pair_is_mutually_exclusive():
         _llm_parser().parse_args(["--lm-head", "a.vmfb", "--no-lm-head"])
 
 
-def test_llm_args_prefill_pair_is_mutually_exclusive():
+@pytest.mark.parametrize("args", [["--batch-prefill-model", "a.vmfb"], ["--no-batch-prefill-model"]])
+def test_llm_args_reject_legacy_prefill_options(args):
     with pytest.raises(SystemExit):
-        _llm_parser().parse_args(
-            ["--batch-prefill-model", "a.vmfb", "--no-batch-prefill-model"]
-        )
+        _llm_parser().parse_args(args)
 
 
 @pytest.mark.parametrize(
     "kwargs,flag",
     [
         ({"with_lm_head": False}, "--lm-head"),
-        ({"with_prefill": False}, "--batch-prefill-model"),
+        ({"with_prefill": False}, "--no-batch-prefill"),
         ({"with_max_inp_len": False}, "--max-inp-len"),
         ({"with_max_gen_tokens": False}, "--max-gen-tokens"),
         ({"with_instruct": False}, "--instruct-model"),
