@@ -1,2 +1,2 @@
 Pillow
-opencv-python-headless  # cv2: video/camera/RTSP capture and frame processing (infer_video.py)
+opencv-python-headless  # cv2: image/video/camera input and frame processing

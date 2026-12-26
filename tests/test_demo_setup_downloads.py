@@ -599,9 +599,9 @@ def test_inference_offline_with_missing_files_keeps_local_state(tmp_path):
 # ── object detection / pose estimation ─────────────────────────────────────────
 
 
-def _make_yolo_copy(base_dir, repo_id, *, version=_EXAMPLES_VERSION, revision=_REVISION):
+def _make_od_copy(base_dir, repo_id, *, version=_EXAMPLES_VERSION, revision=_REVISION):
     model_dir = base_dir / repo_id
-    filenames = (*object_detection_setup._model_filenames(repo_id), object_detection_setup._LABELS_FILENAME)
+    filenames = list(object_detection_setup._required_files(repo_id))
     for filename in filenames:
         path = model_dir / filename
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -609,16 +609,20 @@ def _make_yolo_copy(base_dir, repo_id, *, version=_EXAMPLES_VERSION, revision=_R
     write_manifest(
         model_dir,
         repo_id,
-        list(filenames),
+        filenames,
         version=version,
         revision=revision,
     )
     return model_dir
 
 
-def test_yolo_setup_default_tracks_examples_version(tmp_path):
+def _od_files_for_repo(repo_id, **kwargs):
+    return list(object_detection_setup._required_files(repo_id))
+
+
+def test_od_setup_tracks_examples_version(tmp_path):
     base_dir = tmp_path
-    repo_id = object_detection_setup._OD_HF_REPO_MAP["nano"]
+    repos = set(object_detection_setup._OD_HF_REPO_MAP.values())
 
     with (
         mock.patch.object(model_setup, "default_models_dir", return_value=base_dir),
@@ -626,21 +630,24 @@ def test_yolo_setup_default_tracks_examples_version(tmp_path):
         mock.patch.object(
             model_setup, "get_hf_revision", return_value=_REVISION
         ) as rev,
-        mock.patch.object(object_detection_setup, "hf_file_exists", return_value=True),
-        mock.patch.object(object_detection_setup, "list_hf_files", return_value=[]),
+        mock.patch.object(object_detection_setup, "list_hf_files",
+                          side_effect=_od_files_for_repo),
         mock.patch.object(
             object_detection_setup, "download_from_hf", side_effect=_fake_download(base_dir)
         ),
     ):
         object_detection_setup.setup_object_detection()
 
-    rev.assert_called_once_with(repo_id, revision=_EXAMPLES_VERSION)
-    assert _manifest(base_dir / repo_id)["version"] == _EXAMPLES_VERSION
+    # Both repos are built-in, so each is tracked at the torq-examples version.
+    assert {call.args[0] for call in rev.call_args_list} == repos
+    assert [call.kwargs["revision"] for call in rev.call_args_list] == [_EXAMPLES_VERSION] * 2
+    for repo in repos:
+        assert _manifest(base_dir / repo)["version"] == _EXAMPLES_VERSION
 
 
-def test_yolo_inference_tracks_manifest_version(tmp_path):
-    repo_id = object_detection_setup._OD_HF_REPO_MAP["nano"]
-    model_dir = _make_yolo_copy(tmp_path, repo_id, version=_PINS)
+def test_od_inference_tracks_manifest_version(tmp_path):
+    repo_id = object_detection_setup._OD_HF_REPO_MAP["yolov8"]
+    model_dir = _make_od_copy(tmp_path, repo_id, version=_PINS)
 
     with (
         mock.patch.object(model_setup, "get_hf_revision", return_value=_REVISION) as rev,
@@ -652,62 +659,24 @@ def test_yolo_inference_tracks_manifest_version(tmp_path):
     download.assert_not_called()
 
 
-def test_yolo26_setup_downloads_untracked_at_head(tmp_path):
-    base_dir = tmp_path
-    nano_repo = object_detection_setup._OD_HF_REPO_MAP["nano"]
-    yolo26_repo = object_detection_setup._YOLO26_REPO_ID
+def test_od_inference_repairs_damaged_copy(tmp_path):
+    repo_id = object_detection_setup._OD_HF_REPO_MAP["yolov8"]
+    model_dir = _make_od_copy(tmp_path, repo_id)
+    damaged = model_dir / object_detection_setup._required_files(repo_id)[1]
+    damaged.unlink()
 
     with (
-        mock.patch.object(model_setup, "default_models_dir", return_value=base_dir),
-        mock.patch.object(model_setup, "check_requirements"),
-        mock.patch.object(model_setup, "get_hf_revision", return_value=_REVISION) as rev,
-        mock.patch.object(object_detection_setup, "hf_file_exists", return_value=True),
-        mock.patch.object(object_detection_setup, "list_hf_files", return_value=[]),
+        mock.patch.object(model_setup, "get_hf_revision", return_value=_REVISION),
+        mock.patch.object(object_detection_setup, "list_hf_files",
+                          side_effect=_od_files_for_repo),
         mock.patch.object(
-            object_detection_setup, "download_from_hf", side_effect=_fake_download(base_dir)
-        ),
-    ):
-        object_detection_setup.setup_object_detection()
-
-    # The yolo26 repo has no version tags, so it is downloaded at HEAD and left
-    # untracked; the revision check only happens for the tracked nano repo.
-    rev.assert_called_once_with(nano_repo, revision=_EXAMPLES_VERSION)
-    manifest = _manifest(base_dir / yolo26_repo)
-    assert manifest["version"] is None
-    assert set(manifest["files"]) == {
-        "yolo26n_npu.vmfb", "yolo26s_npu.vmfb", object_detection_setup._LABELS_FILENAME,
-    }
-
-
-def test_yolo26_inference_keeps_untracked_copy(tmp_path):
-    yolo26_repo = object_detection_setup._YOLO26_REPO_ID
-    model_dir = _make_yolo_copy(tmp_path, yolo26_repo, version=None, revision=None)
-
-    with (
-        mock.patch.object(model_setup, "get_hf_revision", return_value=_REVISION) as rev,
-        mock.patch.object(object_detection_setup, "download_from_hf") as download,
+            object_detection_setup, "download_from_hf", side_effect=_fake_download(tmp_path)
+        ) as download,
     ):
         object_detection_setup.ensure_object_detection_models(model_dir)
 
-    # Untracked copies (version=None) are never checked against the hub.
-    rev.assert_not_called()
-    download.assert_not_called()
-
-
-def test_yolo_sample_files_fall_back_to_repo_root():
-    yolo26_repo = object_detection_setup._YOLO26_REPO_ID
-
-    with mock.patch.object(
-        object_detection_setup, "list_hf_files",
-        return_value=["README.md", "labels.json", "samples/bus.jpg"],
-    ):
-        assert object_detection_setup._list_sample_files(yolo26_repo, None) == ["samples/bus.jpg"]
-
-    with mock.patch.object(
-        object_detection_setup, "list_hf_files",
-        return_value=["README.md", "labels.json", "bus.jpg", "yolo26n_npu.vmfb"],
-    ):
-        assert object_detection_setup._list_sample_files(yolo26_repo, None) == ["bus.jpg"]
+    assert download.called
+    assert damaged.is_file()
 
 
 def test_pose_inference_tracks_manifest_version(tmp_path):

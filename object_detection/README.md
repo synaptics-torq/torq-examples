@@ -1,12 +1,14 @@
 # Object Detection Demo
 
-YOLOv8n and YOLO26 (nano + small) object detection using Torq VMFB models.
+YOLOv8 and YOLO26 (nano + small) object detection using SL2610 Torq VMFBs
+exported from Ultralytics LiteRT models. Each Hugging Face repo ships nano and
+small variants at 224, 320 and 640 pixels (12 models in total).
 
 ## Setup
 
-See repo [README.md](../README.md) for installing the virtual environment and base dependencies.
-
-Enter the demo directory. Install its dependencies. Jump back to the repo root.
+Use Python 3.12 on Linux x86_64 or aarch64 (glibc 2.39 or newer). See the repo
+[README.md](../README.md) for installing the virtual environment and base
+dependencies; the demo adds a few packages of its own:
 
 ```sh
 cd object_detection
@@ -20,35 +22,35 @@ From the repo root, run:
 python setup_demos.py object_detection
 ```
 
-This verifies Python dependencies for the demo and downloads the object detection assets from Hugging Face.
+This verifies the demo dependencies and downloads both model families
+(`Synaptics/yolov8-od-torq` and `Synaptics/yolo26-od-torq`) from Hugging Face:
+their VMFBs, metadata, `labels.json` and sample media. It does not download
+the source TFLite models.
 
-By default the demo downloads the model version matching this repo's `VERSION` file (see the
-[repo README](../README.md) for the versioning scheme). To pin a specific release tag instead,
-use:
+By default the demo downloads the model version matching this repo's `VERSION`
+file (see the [repo README](../README.md) for the versioning scheme). To set up
+one family or pin a specific revision instead:
 
 ```sh
 cd object_detection
-python setup_demo.py --model-version v2.2.0
+python setup_demo.py yolo26 --model-version v3.0.0b3
 ```
 
-A pinned version is kept in sync with its own tag but never upgraded. `--no-update` skips model tracking entirely (no `.manifest.json`), at your own risk.
+A pinned version is kept in sync with its own tag but never upgraded.
+`--no-update` skips model tracking entirely (no `.manifest.json`), at your own
+risk.
 
-The YOLO26 repo has no version tags yet, so its models are downloaded at the repo's latest (HEAD) revision and left untracked: re-runs only repair missing files rather than following a tag.
-
-Downloaded assets are stored at `models/Synaptics/yolov8-od-nano-320-int8-torq/` (YOLOv8n) and `models/Synaptics/yolov26n_od/` (YOLO26n and YOLO26s).
-
-The setup downloads, for each model:
-- the model VMFBs (`yolo_od.vmfb`, or `yolo26n_npu.vmfb` and `yolo26s_npu.vmfb`)
-- `labels.json`
-- sample media from the Hugging Face repo (under `samples/`, or at the repo root such as `bus.jpg`)
+Downloaded assets are stored at `models/Synaptics/yolov8-od-torq/` and
+`models/Synaptics/yolo26-od-torq/` by default (override with `MODELS`), laid
+out as `sl2610/<variant>-int8/model.vmfb`.
 
 ## Running
 
-Run the demo from the `object_detection` directory.
-
-```sh
-cd object_detection
-```
+Run from the `object_detection` directory. The model defaults to the downloaded
+VMFB for `--variant` (default: `yolov8n-224`); pass `--model` to use a
+different file. If its exported resolution differs from the selected variant,
+also pass `--input-size`. Inference stops if the model's output shape does not
+match the selected resolution.
 
 If you want on-device display output, set:
 
@@ -57,7 +59,9 @@ export XDG_RUNTIME_DIR=/var/run/user/0
 export WAYLAND_DISPLAY=wayland-1
 ```
 
-For video or camera display with `--display`, the target also needs PyGObject/GStreamer Python bindings, typically via the system package `python3-gi` and the corresponding GStreamer introspection packages.
+For video or camera display with `--display`, the target also needs
+PyGObject/GStreamer Python bindings, typically via the system package
+`python3-gi` and the corresponding GStreamer introspection packages.
 
 For portrait displays, you can also set:
 
@@ -69,126 +73,51 @@ export DISPLAY_WIDTH=480
 
 ### Image inference
 
-`--model` is optional: it defaults to the model file setup downloaded for `--variant` (the YOLOv8n model by default).
-
 ```sh
 python src/infer.py \
-  --image ../models/Synaptics/yolov8-od-nano-320-int8-torq/samples/dog_bike_car.jpg \
-  --labels ../models/Synaptics/yolov8-od-nano-320-int8-torq/labels.json \
-  --device torq \
-  --device-io
-```
-
-To save or display the annotated image:
-
-```sh
-python src/infer.py \
-  --image ../models/Synaptics/yolov8-od-nano-320-int8-torq/samples/dog_bike_car.jpg \
-  --labels ../models/Synaptics/yolov8-od-nano-320-int8-torq/labels.json \
+  --variant yolo26n-320 \
+  --labels ../models/Synaptics/yolo26-od-torq/labels.json \
+  --image ../models/Synaptics/yolo26-od-torq/samples/bus.jpg \
   --device torq \
   --device-io \
   --save-image \
   --display
 ```
 
-For YOLO26, pass `--variant yolo26n` (or `--variant yolo26s` with `yolo26s_npu.vmfb`) so the
-NMS-free head is decoded with the right quantization parameters:
-
-```sh
-python src/infer.py \
-  --image ../models/Synaptics/yolov26n_od/samples/soccer.jpg \
-  --labels ../models/Synaptics/yolov26n_od/labels.json \
-  --variant yolo26n \
-  --device torq \
-  --device-io
-```
-
-On `samples/soccer.jpg` both sizes detect all five players (YOLO26s additionally
-picks up the sports ball).
-
-Measured on an SL2610 board (320x320 int8, `iree-benchmark-module`, 10 reps): YOLO26n ~13 ms,
-YOLO26s ~33 ms per inference.
-
-`--tda` selects the Torq buffer allocator and lets you choose `dmabuf` (default) or `cpu`.
-
 Image inference options:
-- `--model`: model VMFB path, defaults to the one setup_demo.py downloaded for `--variant`
-- `--variant {yolo26n,yolo26s,yolov8}`: model head variant, defaults to `yolov8`
+- `--model`: model VMFB path, defaults to the one setup_demo.py downloads for `--variant`
+- `--variant`: one of the 12 exports, e.g. `yolov8n-224` ... `yolo26s-640` (default: `yolov8n-224`)
+- `--input-size`: letterbox size when `--model`'s export differs from `--variant`
 - `--labels`: label JSON file to map class IDs to names
 - `--device`: Torq device URI, defaults to `torq`
 - `--tda {cpu,dmabuf}`: allocator backing Torq buffers, defaults to `dmabuf`
+- `--no-refresh`: skip the Hugging Face freshness check (offline/airgapped runs)
 - `--device-io`: preallocate input buffers and keep outputs as device arrays
+  (enabled automatically with `--tda dmabuf`)
 - `--save-image`: save the annotated output image as `output_yolo.jpg`
 - `--display`: show the annotated image with GStreamer/Wayland
+- `--conf`, `--iou`: detection confidence and NMS IoU thresholds
 
 ### Video, USB camera, or RTSP inference
 
 ```sh
 python src/infer_video.py \
-  --video ../models/Synaptics/yolov8-od-nano-320-int8-torq/samples/object_detection.mp4 \
-  --labels ../models/Synaptics/yolov8-od-nano-320-int8-torq/labels.json \
-  --device torq \
-  --device-io \
+  --variant yolov8n-320 \
+  --labels ../models/Synaptics/yolov8-od-torq/labels.json \
+  --video ../models/Synaptics/yolov8-od-torq/samples/object_detection.mp4 \
   --rotate 0
 ```
 
-#### USB camera
-
-```sh
-python src/infer_video.py \
-  --camera-device auto \
-  --labels ../models/Synaptics/yolov8-od-nano-320-int8-torq/labels.json \
-  --device torq \
-  --device-io \
-  --display \
-  --rotate 0
-```
-
-Example with explicit camera controls:
-
-```sh
-python src/infer_video.py \
-  --camera-device /dev/video0 \
-  --camera-control-device /dev/v4l-subdev2 \
-  --labels ../models/Synaptics/yolov8-od-nano-320-int8-torq/labels.json \
-  --device torq \
-  --device-io \
-  --display \
-  --exposure-auto 0
-```
-
-#### RTSP stream
-
-```sh
-python src/infer_video.py \
-  --rtsp-url rtsp://user:pass@host:port/stream \
-  --labels ../models/Synaptics/yolov8-od-nano-320-int8-torq/labels.json \
-  --device torq \
-  --device-io \
-  --rotate 0 \
-  --display
-```
-
-#### Profiling
-
-```sh
-python src/infer_video.py \
-  --video ../models/Synaptics/yolov8-od-nano-320-int8-torq/samples/object_detection.mp4 \
-  --device torq \
-  --device-io \
-  --profile
-```
-
-For camera input, use `--camera-device auto` or a specific `/dev/video*` path. For video files and RTSP streams, you will usually want `--rotate 0`.
-
-Video inference options:
+Use `--camera-device auto` or `--rtsp-url <url>` instead of `--video` for live
+input. Video inference options:
 - `--model`: model VMFB path, defaults to the one setup_demo.py downloaded for `--variant`
-- `--variant {yolo26n,yolo26s,yolov8}`: model head variant, defaults to `yolov8`
+- `--variant`: the image script's `--variant` (default: `yolov8n-224`)
 - `--output`: save annotated video to a file
 - `--json-results`: JSON output path for detections, default `detection_results.json`
 - `--display`: show annotated frames live
 - `--display-sink`: GStreamer sink element, default `waylandsink`
 - `--rotate {0,90,180,270}`: rotate frames before inference and display
+  (defaults to 0 for these exports)
 - `--camera-width`, `--camera-height`, `--camera-fps`: configure USB camera capture
 - `--camera-control-device`: V4L2 control device for camera settings
 - `--brightness`, `--contrast`, `--saturation`, `--sharpness`, `--gain`, `--exposure-auto`, `--exposure-absolute`: camera controls

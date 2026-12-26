@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright © 2026 Synaptics Incorporated.
 
+"""Download the SL2610 Ultralytics object detection exports from Hugging Face."""
+
 import logging
 import sys
 from pathlib import Path
@@ -8,80 +10,75 @@ from typing import Final
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from utils.download import default_models_dir, download_from_hf, hf_file_exists, list_hf_files
+from utils.download import default_models_dir, download_from_hf, list_hf_files
 from utils.model_setup import demo_main, download_models, ensure_demo_models, setup_demo
 
 logger = logging.getLogger("object_detection.setup")
 
 _OD_HF_REPO_MAP: Final[dict[str, str]] = {
-    "nano": "Synaptics/yolov8-od-nano-320-int8-torq",
+    "yolov8": "Synaptics/yolov8-od-torq",
+    "yolo26": "Synaptics/yolo26-od-torq",
 }
-# The YOLO26 repo ships both model sizes in one repo and has no version tags
-# yet, so it stays out of the repo map and is downloaded at HEAD, untracked,
-# like a custom repo. It is part of the default setup.
-_YOLO26_REPO_ID: Final[str] = "Synaptics/yolov26n_od"
-_DEFAULT_MODELS: Final[list[str]] = ["nano", _YOLO26_REPO_ID]
-_MODEL_FILENAME: Final[str] = "yolo_od.vmfb"
-_YOLO26_VARIANT_FILES: Final[dict[str, str]] = {
-    "yolo26n": "yolo26n_npu.vmfb",
-    "yolo26s": "yolo26s_npu.vmfb",
+# Each repo ships nano and small variants at 224, 320 and 640 pixels.
+VARIANTS: Final[dict[str, tuple[str, ...]]] = {
+    "yolov8": tuple(f"yolov8{size}-{resolution}-int8"
+                    for size in ("n", "s") for resolution in (224, 320, 640)),
+    "yolo26": tuple(f"yolo26{size}-{resolution}-int8"
+                    for size in ("n", "s") for resolution in (224, 320, 640)),
 }
-# Model VMFBs shipped by each repo (one repo may carry several sizes).
-_MODEL_FILENAMES: Final[dict[str, tuple[str, ...]]] = {
-    _OD_HF_REPO_MAP["nano"]: (_MODEL_FILENAME,),
-    _YOLO26_REPO_ID: tuple(_YOLO26_VARIANT_FILES.values()),
+_REPO_BY_NAME: Final[dict[str, str]] = {repo.rsplit("/", 1)[-1]: name
+                                        for name, repo in _OD_HF_REPO_MAP.items()}
+# Variant names without the "-int8" suffix (the ``--variant`` values).
+_FAMILY_BY_VARIANT: Final[dict[str, str]] = {
+    variant.removesuffix("-int8"): family
+    for family, variants in VARIANTS.items() for variant in variants
 }
 _LABELS_FILENAME: Final[str] = "labels.json"
-_SAMPLES_PREFIX: Final[str] = "samples/"
 _SAMPLE_SUFFIXES: Final[tuple[str, ...]] = (".jpg", ".jpeg", ".png", ".mp4")
 
-# (HF repo id, model file) that setup downloads for each inference
-# ``--variant``; the default ``--model`` for the demo's infer scripts.
-VARIANT_MODEL_FILES: Final[dict[str, tuple[str, str]]] = {
-    "yolov8": (_OD_HF_REPO_MAP["nano"], _MODEL_FILENAME),
-    **{
-        variant: (_YOLO26_REPO_ID, filename)
-        for variant, filename in _YOLO26_VARIANT_FILES.items()
-    },
-}
+
+def family_for_variant(variant: str) -> str:
+    """The model family (``repo_map`` name) that ships ``variant``."""
+    try:
+        return _FAMILY_BY_VARIANT[variant]
+    except KeyError:
+        raise ValueError(f"Unknown Ultralytics model variant: {variant}") from None
 
 
-def default_model_path(
-    variant: str = "yolov8",
-    base_dir: str | Path | None = None,
-) -> Path:
-    """The model file setup downloads for ``variant`` (default: ``yolov8``)."""
-    repo_id, filename = VARIANT_MODEL_FILES[variant]
-    if base_dir is None:
-        base_dir = default_models_dir()
-    return Path(base_dir) / repo_id / filename
+def model_path(variant: str, base_dir: str | Path | None = None) -> Path:
+    """Return the downloaded VMFB for a variant such as 'yolo26n-320'."""
+    family = family_for_variant(variant)
+    root = default_models_dir() if base_dir is None else Path(base_dir)
+    return root / _OD_HF_REPO_MAP[family] / "sl2610" / f"{variant}-int8" / "model.vmfb"
 
 
-# Model dirs are laid out as <base>/<repo id>, so the dir's last path segment
-# identifies which repo it came from.
-_REPO_BY_DIR_TAIL: Final[dict[str, str]] = {
-    repo_id.split("/")[-1]: repo_id for repo_id in _MODEL_FILENAMES
-}
+def repo_dir_for(model_file: str | Path) -> Path:
+    """The repo model dir (``<models dir>/<repo id>``) containing ``model_file``.
+
+    Model files are laid out as ``<models dir>/<repo id>/sl2610/<variant>/model.vmfb``.
+    Paths that do not follow the layout (custom ``--model``) are returned as-is;
+    they have no manifest, so the freshness check skips them.
+    """
+    path = Path(model_file)
+    return path.parents[2] if len(path.parents) > 2 else path
 
 
-def _model_filenames(repo_id: str | None) -> tuple[str, ...]:
-    """Model VMFBs shipped by ``repo_id`` (several sizes for one repo)."""
-    return _MODEL_FILENAMES.get(repo_id or "", (_MODEL_FILENAME,))
-
-
-def _list_sample_files(repo_id: str, revision: str | None) -> list[str]:
-    """Sample media under ``samples/``, or at the repo root when there is no ``samples/`` dir."""
-    files = list_hf_files(repo_id, revision=revision)
-    samples = [path for path in files if path.startswith(_SAMPLES_PREFIX)]
-    if samples:
-        return samples
-    return [path for path in files if "/" not in path and path.lower().endswith(_SAMPLE_SUFFIXES)]
+def _required_files(repo_id: str) -> tuple[str, ...]:
+    family = _REPO_BY_NAME[repo_id.rsplit("/", 1)[-1]]
+    return (
+        _LABELS_FILENAME,
+        *(f"sl2610/{variant}/{filename}"
+          for variant in VARIANTS[family]
+          for filename in ("model.vmfb", "metadata.json")),
+    )
 
 
 def _has_object_detection_files(model_dir: Path) -> bool:
-    repo_id = _REPO_BY_DIR_TAIL.get(model_dir.name)
-    files = (*_model_filenames(repo_id), _LABELS_FILENAME)
-    return all((model_dir / filename).exists() for filename in files)
+    repo_id = next((repo for repo in _OD_HF_REPO_MAP.values()
+                    if model_dir.name == repo.rsplit("/", 1)[-1]), None)
+    return repo_id is not None and all(
+        (model_dir / name).is_file() for name in _required_files(repo_id)
+    )
 
 
 def _download_object_detection(
@@ -90,20 +87,18 @@ def _download_object_detection(
     *,
     revision: str | None = None,
 ) -> list[str]:
-    """Download object detection assets; return the manifest file list."""
-    manifest_files = []
-
-    for filename in (*_model_filenames(repo_id), _LABELS_FILENAME):
-        if not hf_file_exists(repo_id, filename, revision=revision):
-            raise FileNotFoundError(f"Required file '{filename}' not found in {repo_id}")
-        download_from_hf(repo_id, filename, base_dir=base_dir, revision=revision)
-        manifest_files.append(filename)
-
-    for sample_file in _list_sample_files(repo_id, revision):
-        download_from_hf(repo_id, sample_file, base_dir=base_dir, revision=revision)
-        manifest_files.append(sample_file)
-
-    return manifest_files
+    """Download the demo assets for ``repo_id``; return the manifest file list."""
+    available = set(list_hf_files(repo_id, revision=revision))
+    required = _required_files(repo_id)
+    missing = set(required) - available
+    if missing:
+        raise FileNotFoundError(f"Missing files in {repo_id}: {', '.join(sorted(missing))}")
+    samples = [name for name in sorted(available)
+               if name.startswith("samples/") and name.lower().endswith(_SAMPLE_SUFFIXES)]
+    files = [*required, *samples]
+    for name in files:
+        download_from_hf(repo_id, name, base_dir=base_dir, revision=revision)
+    return files
 
 
 def download_object_detection(
@@ -116,14 +111,12 @@ def download_object_detection(
     """Download/refresh the given object detection models; return ``{name: model_dir}``.
 
     Version selection, ``name:version`` specs and ``no_update`` are handled by
-    :func:`utils.model_setup.download_models`. The default covers both the
-    tracked YOLOv8n model and the (untracked) YOLO26 nano/small repo. Unlike
-    :func:`setup_object_detection`, this does not check demo requirements, so
-    it can be reused by other projects that manage their own environment and
-    models dir.
+    :func:`utils.model_setup.download_models`. Unlike :func:`setup_object_detection`,
+    this does not check demo requirements, so it can be reused by other projects
+    that manage their own environment and models dir.
     """
     if models is None:
-        models = _DEFAULT_MODELS
+        models = list(_OD_HF_REPO_MAP)
     return download_models(
         _OD_HF_REPO_MAP,
         models,
@@ -163,7 +156,7 @@ def setup_object_detection(
 ):
     """Set up the object detection demo (requirements, then assets)."""
     if models is None:
-        models = _DEFAULT_MODELS
+        models = list(_OD_HF_REPO_MAP)
     return setup_demo(
         _OD_HF_REPO_MAP,
         models,
@@ -180,6 +173,6 @@ if __name__ == "__main__":
     demo_main(
         setup_object_detection,
         description="Set up the object detection demo.",
-        default_models=_DEFAULT_MODELS,
+        default_models=list(_OD_HF_REPO_MAP),
         repo_map=_OD_HF_REPO_MAP,
     )
